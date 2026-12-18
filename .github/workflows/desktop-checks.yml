@@ -1,0 +1,89 @@
+name: Desktop checks
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: ${{ matrix.os }} · native debug
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, ubuntu-24.04]
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      # 减小临时 runner 上的编译产物，保留调试断言和测试隔离。
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      # 从 package.json 的 packageManager 读取精确版本。
+      - uses: pnpm/action-setup@v6
+
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Linux WebKit, tray and shortcut dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl wget file libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libx11-dev libxcb1-dev
+
+      - name: Prepare native Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustc -vV
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+
+      # Tauri 的 beforeBuildCommand 会执行 vue-tsc 和 Vite，build.rs 校验 Mihomo 与 GEO。
+      - name: Build native desktop application
+        run: pnpm run tauri build --debug --no-bundle -- --locked
+
+      # --no-bundle 跳过 Windows 打包钩子，单独检查服务构建与签名流程。
+      - name: Build Windows TUN service and sign the debug pair
+        if: runner.os == 'Windows'
+        run: node src-tauri/service/bundle.mjs --debug
+
+      - name: Verify executable and bundled core without launching them
+        shell: bash
+        run: |
+          suffix=''
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then
+            suffix='.exe'
+            test -s src-tauri/target/debug/ClashBeeService.exe
+            test -s src-tauri/target/debug/ClashBeeService.sig
+          fi
+          for name in clash-bee mihomo; do
+            binary="src-tauri/target/debug/${name}${suffix}"
+            test -s "$binary"
+            if [[ "$RUNNER_OS" != 'Windows' ]]; then test -x "$binary"; fi
+          done
+
+      - name: Run isolated Rust tests
+        env:
+          CLASH_BEE_TEST_DIR: ${{ runner.temp }}/clash-bee-tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Check that dependency locks stayed unchanged
+        run: git diff --exit-code -- pnpm-lock.yaml src-tauri/Cargo.lock

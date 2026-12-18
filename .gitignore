@@ -1,0 +1,39 @@
+# 本机开发指引和编辑器状态
+/AGENTS.md
+/agents.md
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# 前端依赖、缓存、构建产物和本地日志
+node_modules/
+.pnpm-store/
+dist/
+.vite/
+.vite-temp/
+coverage/
+*.tsbuildinfo
+*.log
+
+# 本机环境与打包签名材料
+.env
+.env.*
+!.env.example
+*.local
+*.key
+*.p12
+*.pfx
+
+# Rust / Tauri 构建缓存和生成的配置定义
+/target/
+/src-tauri/target/
+/src-tauri/gen/
+
+# 各平台的 Mihomo 可执行文件按目标平台单独准备
+/src-tauri/binaries/*
+!/src-tauri/binaries/.gitkeep
+
+# 保留 pnpm-lock.yaml、src-tauri/Cargo.lock 和受版本控制的工程配置

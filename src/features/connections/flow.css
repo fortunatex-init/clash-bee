@@ -1,0 +1,508 @@
+/* 复用连接列表剩余空间。小窗口只滚动图表，工具栏及统计保持原位。 */
+.flow {
+  container-type: inline-size;
+  --flow-blue: #377afe;
+  --flow-violet: #9364f6;
+  --flow-gold: #e19a30;
+  --flow-cyan: #089fca;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--divider);
+}
+.dark .flow {
+  --flow-blue: #73adff;
+  --flow-violet: #bb9aff;
+  --flow-gold: #ffc469;
+  --flow-cyan: #6ee8f5;
+}
+.flow-scroll {
+  overflow: auto;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.flow-bar,
+.flow-bar h2,
+.flow-bar button,
+.flow-footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.flow-bar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 8px 18px 5px;
+}
+.flow-bar h2 {
+  font-size: 15px;
+}
+.flow-bar h2 svg,
+.flow-footer svg {
+  color: var(--brand);
+}
+.flow-bar button {
+  justify-content: center;
+  padding-inline: 12px;
+  height: 27px;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.diagram {
+  display: flex;
+  min-width: 550px;
+  padding: 26px 17px 6px;
+  flex: 1;
+  min-height: 286px;
+}
+.flow-canvas {
+  position: relative;
+  flex: 1;
+  container-type: inline-size;
+}
+.columns {
+  position: absolute;
+  top: -25px;
+  width: 100%;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.columns > span {
+  position: absolute;
+}
+.columns > span:first-child {
+  left: 8px;
+}
+.columns > span:nth-child(2) {
+  left: 50%;
+  transform: translateX(-50%);
+}
+.columns > span:last-child {
+  left: calc(100% - var(--host-width) + 9px);
+}
+.flow-canvas > svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  fill: none;
+  stroke: currentColor;
+}
+.flow-canvas > svg > g,
+.flow-node {
+  transition:
+    opacity 0.2s,
+    background 0.18s,
+    top 0.4s;
+}
+.dimmed {
+  opacity: 0.21;
+}
+.flow-canvas path {
+  transition:
+    d 0.4s ease,
+    stroke-width 0.45s;
+}
+.ribbon {
+  opacity: 0.28;
+}
+.spine {
+  opacity: 0.55;
+  stroke-width: 1;
+}
+.idle {
+  stroke-dasharray: 2 5;
+  stroke: var(--weak);
+  opacity: 0.29;
+}
+/* 固定路径长度让各段方向一致，光晕与亮点共用同一个周期。 */
+.particle {
+  stroke-width: 3.6;
+  stroke-dasharray: 1 32.3333;
+  stroke-linecap: round;
+  animation: transit var(--period) linear var(--lag) infinite;
+}
+.halo {
+  opacity: 0.2;
+  stroke-width: 9;
+}
+.down .particle {
+  animation-direction: reverse;
+}
+.frozen .particle {
+  animation-play-state: paused;
+}
+@keyframes transit {
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+.flow-node {
+  display: flex;
+  align-items: center;
+  position: absolute;
+  gap: 9px;
+  padding: 4px 10px 4px 6px;
+  min-height: 46px;
+  transform: translateY(-50%);
+  text-align: left;
+  border-radius: 10px;
+}
+.flow-node.exit {
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--tone) 48%, var(--line));
+  min-height: 51px;
+  padding-inline: 10px;
+  box-shadow: var(--shadow);
+  border-radius: 12px;
+}
+.flow-node.host {
+  padding: 4px 2px 4px 13px;
+}
+.flow-node:is(.app, .host)::before {
+  content: '';
+  position: absolute;
+  background: var(--tone);
+  width: 4px;
+  height: 74%;
+  border-radius: 4px;
+  right: -2px;
+}
+.flow-node.host::before {
+  left: -2px;
+  right: auto;
+}
+.flow-node:hover,
+.flow-node[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--tone) 9%, var(--card));
+  opacity: 1;
+}
+.flow-node[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--tone);
+}
+.caption {
+  min-width: 0;
+}
+.caption b,
+.caption small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.caption b {
+  font-size: 13px;
+  font-weight: 590;
+}
+.caption small {
+  margin-top: 1px;
+  color: var(--quiet);
+  font-size: 11.5px;
+}
+.symbol {
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  width: 31px;
+  height: 31px;
+  flex: none;
+  background: color-mix(in srgb, var(--tone) 12%, var(--card));
+  color: var(--tone);
+}
+.flow-footer {
+  padding: 7px 18px;
+  min-height: 40px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--quiet);
+}
+.selection {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.selection b {
+  color: var(--ink);
+  font-weight: 550;
+}
+.legend {
+  margin-left: auto;
+  flex: none;
+}
+@container (max-width: 700px) {
+  .flow-node {
+    gap: 5px;
+  }
+  .flow-node.exit {
+    padding-inline: 5px;
+  }
+  .symbol {
+    width: 24px;
+    height: 26px;
+  }
+}
+@container (max-width: 640px) {
+  .exit .symbol,
+  .legend {
+    display: none;
+  }
+  .flow-bar,
+  .flow-footer {
+    padding-inline: 10px;
+  }
+  .flow-bar button {
+    padding-inline: 6px;
+  }
+}
+/* 两端滚动条留在流带外侧，所有连线共享中间出口的坐标。 */
+.app-list,
+.host-list {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  overscroll-behavior: contain;
+}
+.app-list {
+  left: -15px;
+  width: calc(var(--app-width) + 15px);
+  direction: rtl;
+}
+.host-list {
+  right: -15px;
+  width: calc(var(--host-width) + 15px);
+}
+.app-list .app,
+.host-list .host {
+  direction: ltr;
+  transition:
+    opacity 0.2s,
+    background 0.18s;
+  padding-inline: 8px;
+  min-height: 40px;
+  padding-block: 2px;
+}
+.app-list .app {
+  right: 0;
+}
+.host-list .host {
+  left: 0;
+}
+.flow-node.app::before {
+  right: 0;
+}
+.flow-node.host::before {
+  left: 0;
+}
+.symbol img {
+  width: 21px;
+  height: 21px;
+  object-fit: contain;
+}
+.symbol:has(img) {
+  background: transparent;
+}
+.range {
+  font-size: 11px;
+  color: var(--quiet);
+  margin-left: 5px;
+}
+.caption small {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 11px;
+  line-height: 1.26;
+}
+.caption small i {
+  font-style: normal;
+  font-weight: 650;
+}
+.flow-node:is(.app, .host) .caption small {
+  font-variant-numeric: tabular-nums;
+}
+.flow-node:is(.app, .host) .caption small span {
+  color: var(--quiet);
+}
+.flow-node:is(.app, .host) small:not(.inactive) .down i {
+  color: var(--brand);
+}
+.flow-node:is(.app, .host) small:not(.inactive) .up i {
+  color: var(--positive);
+}
+.caption small.inactive {
+  opacity: 0.75;
+}
+.process-card {
+  position: absolute;
+  left: 0;
+  z-index: 2;
+  pointer-events: none;
+  width: var(--app-width);
+  overflow: hidden;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 6px 24px #1024521a;
+  font-size: 12px;
+}
+.process-card.scrollable {
+  pointer-events: auto;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.caption .hostname {
+  display: flex;
+}
+.hostname span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hostname span:last-child {
+  flex: none;
+  max-width: 100%;
+}
+.process-card header,
+.process-card div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-block: 4px;
+}
+.process-card header {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 7px;
+  margin-bottom: 3px;
+}
+.process-card header span,
+.process-card small {
+  flex: none;
+  color: var(--quiet);
+  font-size: 11px;
+}
+.process-card div span,
+.process-card b {
+  overflow-wrap: anywhere;
+}
+.down {
+  color: var(--brand);
+}
+.up {
+  color: var(--positive);
+}
+.legend span {
+  margin-right: 9px;
+  font-weight: 550;
+}
+.both .particle {
+  stroke: currentColor;
+  stroke-width: 3;
+}
+.both .halo {
+  stroke-width: 7;
+  opacity: 0.19;
+}
+.both .ribbon {
+  opacity: 0.17;
+}
+.both .spine {
+  opacity: 0.29;
+}
+.both .flow-node.exit .symbol {
+  display: none;
+}
+.flow-node.exit {
+  justify-content: center;
+  text-align: center;
+  padding-inline: 5px;
+}
+.both .exit small {
+  justify-content: center;
+}
+.dense :is(.flow-node.app, .flow-node.host) {
+  height: 40px;
+  gap: 9px;
+  border-radius: 8px;
+}
+.dense .symbol {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+.dense :is(.app, .host) .caption b {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 550;
+}
+.dense .app-list .app::before,
+.dense .host-list .host::before {
+  width: 3px;
+  height: 46%;
+}
+.dense .flow-canvas path {
+  transition: stroke-width 0.4s;
+}
+.dense .particle {
+  stroke-width: 2.6px;
+}
+.dense .halo {
+  stroke-width: 5.5px;
+}
+@container (max-width: 820px) {
+  .both .exit small {
+    flex-direction: column;
+    gap: 0;
+    align-items: center;
+  }
+  .both .exit {
+    min-height: 57px;
+  }
+  .both .app .symbol {
+    width: 20px;
+    height: 20px;
+  }
+  .both .app {
+    gap: 4px;
+  }
+  .legend span {
+    margin-right: 5px;
+  }
+}
+@container (max-width: 730px) {
+  .both :is(.app, .host) .caption small {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+    line-height: 1.1;
+  }
+  .both :is(.app, .host) .caption b {
+    font-size: 12px;
+    line-height: 15px;
+  }
+  .both .caption small {
+    font-size: 10px;
+    gap: 2px;
+  }
+  .legend {
+    display: none;
+  }
+}
+@container (max-width: 610px) {
+  .dense .app-list .app {
+    padding-inline: 3px 6px;
+    gap: 3px;
+  }
+  .columns {
+    font-size: 11px;
+    white-space: nowrap;
+  }
+}

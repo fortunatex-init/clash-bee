@@ -1,0 +1,19 @@
+[[permission]]
+identifier = "allow-client"
+description = "允许通过客户端入口处理配置、订阅、日志和内核请求。"
+commands.allow = ["client"]
+
+[[permission]]
+identifier = "allow-desktop-preferences"
+description = "允许读取桌面集成状态和偏好。"
+commands.allow = ["desktop_preferences"]
+
+[[permission]]
+identifier = "allow-desktop-update"
+description = "允许更新单项桌面偏好。"
+commands.allow = ["desktop_update"]
+
+[[permission]]
+identifier = "allow-desktop-status"
+description = "允许将主窗口状态同步到托盘。"
+commands.allow = ["desktop_status"]

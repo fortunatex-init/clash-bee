@@ -1,0 +1,87 @@
+<script setup lang="ts">
+import { t } from '@/lib/i18n'
+import { computed } from 'vue'
+import { useSubscriptionStore } from '@/features/subscriptions/store'
+import CoreManager from '@/features/core/CoreManager.vue'
+import { Check, Moon, PanelLeftClose, PanelLeftOpen, Sun } from '@lucide/vue'
+import { pages } from '@/app/router'
+import { useNotice } from '@/composables/useNotice'
+import { desktop } from '@/features/desktop/desktop'
+import WindowControls from './WindowControls.vue'
+
+const { notice } = useNotice()
+const store = useSubscriptionStore()
+const compact = computed(() => store.config.get('sidebarCollapsed'))
+const dark = computed(() => store.config.get('dark'))
+</script>
+
+<template>
+  <div class="shell" :class="{ dark, compact, desktop }">
+    <aside id="main-sidebar" class="navpane">
+      <button class="brand" :aria-label="t('Clash Bee 概览')" @click="$router.push('/')">
+        <img src="/bee.svg" width="37" height="37" alt="" />
+        <span>Clash Bee</span>
+      </button>
+      <nav :aria-label="t('主导航')">
+        <button
+          v-for="page in pages"
+          :key="page.name"
+          :class="{ selected: $route.name === page.name }"
+          :aria-label="t(page.meta.title)"
+          :aria-current="$route.name === page.name ? 'page' : undefined"
+          :title="t(page.meta.title)"
+          @click="$router.push(page.path)"
+        >
+          <component
+            :is="page.meta.icon"
+            :size="19"
+            :stroke-width="$route.name === page.name ? 2.15 : 1.75"
+          />
+          <span>{{ t(page.meta.title) }}</span>
+        </button>
+      </nav>
+      <CoreManager />
+    </aside>
+    <main>
+      <div class="workspace">
+        <!-- Tauri 的 deep 拖动区域自动排除内部按钮，标题文字和留白均可拖动、双击。 -->
+        <header class="topbar" :data-tauri-drag-region="desktop ? 'deep' : undefined">
+          <div class="headline">
+            <button
+              class="iconbtn fold"
+              aria-controls="main-sidebar"
+              :aria-expanded="!compact"
+              :aria-label="t(compact ? '展开侧栏' : '收起侧栏')"
+              :title="t(compact ? '展开侧栏' : '收起侧栏')"
+              @click="store.config.set('sidebarCollapsed', !compact)"
+            >
+              <component :is="compact ? PanelLeftOpen : PanelLeftClose" :size="22" aria-hidden="true" />
+            </button>
+            <h1>{{ t(String($route.meta.title ?? '')) }}</h1>
+          </div>
+          <div class="actions">
+            <div id="page-actions" style="display: contents"></div>
+            <span class="demo" v-if="store.busy" role="status"><span />{{ t('正在同步订阅') }}</span>
+            <span v-if="!desktop || store.busy" class="hairline" />
+            <button
+              class="iconbtn"
+              :title="t(dark ? '切换浅色模式' : '切换深色模式')"
+              :aria-label="t(dark ? '切换浅色模式' : '切换深色模式')"
+              @click="store.config.set('dark', !dark)"
+            >
+              <Sun v-if="dark" :size="19" /><Moon v-else :size="19" />
+            </button>
+            <template v-if="desktop">
+              <span class="hairline" />
+              <WindowControls />
+            </template>
+          </div>
+        </header>
+        <div :key="$route.path" class="view"><slot /></div>
+      </div>
+    </main>
+    <Transition name="toast">
+      <div v-if="notice" class="message" role="status"><Check :size="17" />{{ notice }}</div>
+    </Transition>
+  </div>
+</template>

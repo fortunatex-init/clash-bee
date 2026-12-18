@@ -1,0 +1,305 @@
+/* 仅编辑器内使用这些控件规则，避免干扰节点选择与分流规则表格。 */
+.collection-launch,
+.collection-dialog :where(.ce-btn, .ce-icon, .ce-badge) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 550;
+  border-radius: 9px;
+  min-height: 34px;
+  padding: 6px 12px;
+}
+.collection-launch {
+  background: var(--tint);
+  color: var(--brand);
+  height: 36px;
+}
+.collection-launch:hover {
+  background: color-mix(in srgb, var(--brand) 16%, var(--card));
+}
+.collection-dialog {
+  --ce-danger: #bc3047;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  width: min(1060px, 94vw);
+  height: min(744px, 91dvh);
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--card);
+  color: var(--ink);
+  text-align: left;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  box-shadow: 0 24px 80px #09133233;
+}
+.dark .collection-dialog {
+  --ce-danger: #ff92a7;
+}
+.collection-dialog::backdrop {
+  background: #09132c65;
+  backdrop-filter: blur(4px);
+}
+.collection-dialog .ce-workspace {
+  display: grid;
+  height: 100%;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.collection-dialog :where(.ce-row, .ce-check, .ce-position) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.collection-dialog .ce-grow {
+  flex: 1;
+  min-width: 0;
+}
+.collection-dialog .ce-cut {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.collection-dialog .ce-muted {
+  color: var(--quiet);
+  font-size: 12px;
+}
+.collection-dialog .ce-center {
+  display: grid;
+  height: 100%;
+  place-items: center;
+}
+.collection-dialog .ce-workspace > header {
+  border-bottom: 1px solid var(--line);
+  padding: 14px 22px;
+}
+.collection-dialog .ce-workspace > header > svg {
+  color: var(--brand);
+}
+.collection-dialog .ce-workspace > header h2 {
+  font-size: 16px;
+  margin: 0 6px 0 0;
+  font-weight: 650;
+}
+.collection-dialog .ce-body {
+  display: grid;
+  grid-template-columns: clamp(280px, 32%, 336px) minmax(0, 1fr);
+  min-height: 0;
+}
+.collection-dialog .ce-rail {
+  min-height: 0;
+  padding: 16px 10px 16px 13px;
+  border-right: 1px solid var(--line);
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.collection-dialog .ce-rail > :first-child {
+  margin-inline: 5px;
+}
+.collection-dialog .ce-rail > :last-child {
+  margin-inline: 5px;
+}
+.collection-dialog .ce-tabs {
+  display: flex;
+  padding: 3px;
+  background: var(--subtle);
+  border-radius: 10px;
+}
+.collection-dialog .ce-tabs button {
+  flex: 1;
+  font-size: 13px;
+  min-width: 0;
+  white-space: nowrap;
+  padding-inline: 3px;
+  min-height: 32px;
+  border-radius: 8px;
+  color: var(--body);
+}
+.collection-dialog .ce-tabs button[aria-pressed='true'] {
+  background: var(--card);
+  color: var(--brand);
+  box-shadow: var(--shadow);
+  font-weight: 600;
+}
+.collection-dialog .ce-content {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--back);
+}
+.collection-dialog .ce-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  min-height: 0;
+  padding: 0 24px 22px;
+  flex: 1;
+}
+.collection-dialog .ce-heading {
+  padding: 17px 24px;
+  min-height: 65px;
+}
+.collection-dialog .ce-heading strong {
+  font-size: 15px;
+}
+.collection-dialog .ce-badge {
+  background: var(--tint);
+  color: var(--brand);
+  font-size: 12px;
+  min-height: 26px;
+  padding: 4px 9px;
+}
+.collection-dialog .ce-grid {
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  padding: 18px;
+  background: var(--card);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+  box-shadow: var(--shadow);
+}
+.collection-dialog .ce-grid > * {
+  min-width: 0;
+}
+.collection-dialog .ce-wide {
+  grid-column: 1 / -1;
+}
+.collection-dialog .ce-footer {
+  padding: 15px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+.collection-dialog .ce-status {
+  color: var(--quiet);
+  font-size: 12px;
+  padding: 11px 20px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.collection-dialog .ce-btn {
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--body);
+}
+.collection-dialog .ce-icon {
+  padding: 0;
+  color: var(--quiet);
+  width: 29px;
+  height: 29px;
+  min-height: 0;
+}
+.collection-dialog :is(.ce-btn, .ce-icon):enabled:hover {
+  background: var(--tint);
+  color: var(--brand);
+}
+.collection-dialog .ce-accent {
+  color: var(--card);
+  background: var(--brand);
+  border-color: transparent;
+}
+.collection-dialog .ce-accent:enabled:hover {
+  color: var(--card);
+  background: var(--brand);
+  filter: brightness(0.93);
+}
+.collection-dialog .ce-danger {
+  color: var(--ce-danger);
+}
+.collection-dialog .ce-danger:enabled:hover {
+  color: var(--ce-danger);
+  background: color-mix(in srgb, var(--ce-danger) 9%, var(--card));
+}
+.collection-dialog button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.collection-dialog label {
+  color: var(--body);
+  font-weight: 500;
+  font-size: 12.5px;
+}
+.collection-dialog .ce-grid > label {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.collection-dialog :where(input:not([type='checkbox']), textarea, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 35px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  color: var(--ink);
+  border-radius: 9px;
+  line-height: 1.45;
+  font-weight: 400;
+  font-size: 13px;
+}
+.collection-dialog textarea {
+  resize: vertical;
+}
+.collection-dialog .ce-code {
+  font:
+    13px/1.6 Consolas,
+    monospace;
+}
+.collection-dialog .ce-position {
+  margin-bottom: 12px;
+}
+.collection-dialog .ce-position input {
+  width: 92px;
+}
+.collection-dialog input[type='checkbox'] {
+  accent-color: var(--brand);
+}
+.collection-dialog :where(input, textarea, select):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 55%, transparent);
+  outline-offset: 1px;
+}
+.collection-dialog summary {
+  cursor: pointer;
+  font-weight: 550;
+  color: var(--body);
+}
+.collection-dialog details {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.collection-dialog details[open] summary {
+  margin-bottom: 10px;
+}
+.collection-dialog details .ce-muted {
+  margin-bottom: 12px;
+}
+.collection-dialog .ce-confirm {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: #0a14284c;
+  display: grid;
+  place-items: center;
+}
+.collection-dialog .ce-confirm > div {
+  width: min(400px, 85%);
+  padding: 22px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  border-radius: 16px;
+}
+.collection-dialog .ce-confirm .ce-row {
+  justify-content: flex-end;
+  margin-top: 20px;
+}

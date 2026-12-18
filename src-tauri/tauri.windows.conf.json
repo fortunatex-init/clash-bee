@@ -1,0 +1,8 @@
+{
+  "build": {
+    "beforeBundleCommand": "node src-tauri/service/bundle.mjs"
+  },
+  "bundle": {
+    "resources": { "binaries/windows/": "" }
+  }
+}

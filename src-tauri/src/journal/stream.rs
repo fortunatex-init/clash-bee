@@ -1,0 +1,300 @@
+//! 对本应用持有的回环控制器维持独立日志流。页面切换、翻页与暂停不会断开采集。
+use super::{Entry, STORE, Source, client, now};
+use crate::mihomo::proxy::api;
+use serde_json::Value;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+/// 只限制管道中尚未交付的批次，正常采集不按条数截断历史。
+const MAX_BATCH: usize = 2 * 1024 * 1024;
+const MAX_LINE: usize = 128 * 1024;
+
+/// 当前实例持有异步读取任务。丢弃时取消空闲的网络读取，无需等待下一条日志。
+pub(crate) struct Stream {
+    reader: Reader,
+    task: tauri::async_runtime::JoinHandle<()>,
+    minimum: Arc<AtomicU8>,
+}
+
+/// 用户侧和服务侧使用同一份已脱敏队列。系统服务不接受用户文件路径。
+#[derive(Clone, Default)]
+pub(crate) struct Reader(Arc<Mutex<Buffer>>);
+#[derive(Default)]
+struct Buffer {
+    entries: Vec<Entry>,
+    size: usize,
+    lost: bool,
+    disconnected: bool,
+}
+
+/// 断流提示和丢弃标志用于在客户端日志中告知采集异常。
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub(crate) struct Batch {
+    entries: Vec<Entry>,
+    lost: bool,
+    disconnected: bool,
+}
+
+/// 尊重本次内核的日志级别，热更新无需重连已有控制器。
+fn rank(level: &str) -> u8 {
+    match level {
+        "debug" => 0,
+        "warning" | "warn" => 2,
+        "error" | "fatal" | "panic" => 3,
+        "silent" => 4,
+        _ => 1,
+    }
+}
+
+/// 只保留展示所需字段。订阅链接、控制器、认证头和凭据在进入内存队列前脱敏。
+fn record(raw: &[u8], controller: &str, secret: &str, minimum: u8) -> Option<Entry> {
+    let mut value: Value = serde_json::from_slice(raw).ok()?;
+    let level = rank(
+        value["level"]
+            .as_str()
+            .or_else(|| value["type"].as_str())
+            .unwrap_or("info"),
+    );
+    if level < minimum || level > 3 {
+        return None;
+    }
+    api::sanitize(&mut value, "logs", controller, secret);
+    let message = value["message"]
+        .as_str()
+        .or_else(|| value["payload"].as_str())?
+        .to_owned();
+    let fields = value["fields"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .map(|_| value["fields"].to_string());
+    Some(Entry {
+        received: now(),
+        level: ["debug", "info", "warning", "error"][level as usize].into(),
+        message,
+        fields,
+        english: None,
+    })
+}
+
+impl Reader {
+    /// 每次提取后立即交换空缓冲区，序列化和写盘不持有采集锁。
+    pub(crate) fn take(&self) -> Batch {
+        let mut buf = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        buf.size = 0;
+        Batch {
+            entries: std::mem::take(&mut buf.entries),
+            lost: std::mem::take(&mut buf.lost),
+            disconnected: buf.disconnected,
+        }
+    }
+
+    /// 单行异常或接收端过慢时不允许日志挤占代理进程内存。
+    fn push(&self, item: Option<Entry>) {
+        let mut buf = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        buf.disconnected = false;
+        if let Some(item) = item {
+            let size = item.message.len() + item.fields.as_ref().map_or(0, String::len) + 160;
+            if buf.size + size <= MAX_BATCH {
+                buf.entries.push(item);
+                buf.size += size;
+                return;
+            }
+        }
+        buf.lost = true;
+    }
+}
+
+impl Stream {
+    /// 仅连接内部生成的控制器。禁用系统代理和重定向，防止回环日志流进入用户的代理。
+    pub(crate) fn open(base: String, controller: String, secret: String, level: &str) -> Self {
+        let reader = Reader::default();
+        let incoming = reader.clone();
+        let minimum = Arc::new(AtomicU8::new(rank(level)));
+        let threshold = minimum.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            let url = format!("{base}/logs?level=debug&format=structured");
+            loop {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(3))
+                    .build();
+                if let Ok(client) = client
+                    && let Ok(mut response) = client
+                        .get(&url)
+                        .bearer_auth(&secret)
+                        .send()
+                        .await
+                        .and_then(|r| r.error_for_status())
+                {
+                    let mut line = Vec::new();
+                    let mut discard = false;
+                    while let Ok(Some(chunk)) = response.chunk().await {
+                        for part in chunk.split_inclusive(|b| *b == b'\n') {
+                            if line.len() + part.len() > MAX_LINE {
+                                discard = true;
+                            }
+                            if !discard {
+                                line.extend_from_slice(part);
+                            }
+                            if part.last() == Some(&b'\n') {
+                                if discard {
+                                    incoming.push(None);
+                                } else if let Some(item) = record(
+                                    &line,
+                                    &controller,
+                                    &secret,
+                                    threshold.load(Ordering::Relaxed),
+                                ) {
+                                    incoming.push(Some(item));
+                                } else if let Ok(mut buf) = incoming.0.lock() {
+                                    buf.disconnected = false;
+                                }
+                                discard = false;
+                                line.clear();
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut buf) = incoming.0.lock() {
+                    buf.disconnected = true;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        Self {
+            reader,
+            task,
+            minimum,
+        }
+    }
+    /// 更新最低级别，不修改配置文件或连接状态。
+    pub(crate) fn set_level(&self, level: &str) {
+        self.minimum.store(rank(level), Ordering::Relaxed);
+    }
+    /// 获取已脱敏事件的单消费者句柄。
+    pub(crate) fn reader(&self) -> Reader {
+        self.reader.clone()
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// 仅在用户进程做批量落盘。停止代理时最后取一次，不等待内核再产生消息。
+pub(crate) struct Recorder {
+    stop: mpsc::Sender<()>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+impl Recorder {
+    /// 从本机内存或服务管道立即取得一批事件，避免对窗口请求和连接统计造成长时间阻塞。
+    pub(crate) fn start(read: impl Fn() -> Option<Batch> + Send + 'static) -> Self {
+        let (stop, rx) = mpsc::channel();
+        let handle = thread::Builder::new()
+            .name("log-writer".into())
+            .spawn(move || {
+                let mut offline = false;
+                loop {
+                    let done = !matches!(
+                        rx.recv_timeout(Duration::from_millis(450)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    );
+                    let batch = read();
+                    let disconnected = batch.as_ref().is_none_or(|b| b.disconnected);
+                    if !done && disconnected != offline {
+                        if disconnected {
+                            client(
+                                "warning",
+                                "内核日志连接中断，正在重试",
+                                "Core log stream disconnected, retrying",
+                            );
+                        } else {
+                            client("info", "内核日志连接已恢复", "Core log stream restored");
+                        }
+                        offline = disconnected;
+                    }
+                    if let Some(batch) = batch {
+                        if batch.lost {
+                            client(
+                                "warning",
+                                "内核日志过多，部分记录未保存",
+                                "Some core log records were dropped due to high volume",
+                            );
+                        }
+                        if let Some(db) = STORE.get() {
+                            let _ = db.append(Source::Core, &batch.entries);
+                        }
+                    }
+                    if done {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        if handle.is_none() {
+            client(
+                "error",
+                "无法启动内核日志采集",
+                "Could not start core logging",
+            );
+        }
+        Self { stop, handle }
+    }
+}
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.handle.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// 仅保留允许的级别和字段，原始控制器、URL 及嵌套认证属性不进入持久化记录。
+    #[test]
+    fn stream_filters_and_sanitizes_before_buffering() {
+        let line=br#"{"level":"info","message":"127.0.0.1:12 example.test https://sub.test/key token=qwerty {\"password\":\"with spaces\"} private_key='hidden-value'","fields":[{"password":"abc","key":"Authorization","value":"classified-pair"},{"node":"selected","secret":"local-secret"}]}"#;
+        assert!(record(line, "", "", rank("warning")).is_none());
+        let item = record(line, "127.0.0.1:12", "local-secret", rank("info")).unwrap();
+        let serialized = serde_json::to_string(&item).unwrap();
+        for token in [
+            "127.0.0.1:12",
+            "sub.test",
+            "qwerty",
+            "with spaces",
+            "hidden-value",
+            "abc",
+            "classified-pair",
+            "local-secret",
+        ] {
+            assert!(
+                !serialized.contains(token),
+                "synthetic unmasked token: {token}"
+            );
+        }
+        assert!(serialized.contains("example.test") && serialized.contains("selected"));
+        let reader = Reader::default();
+        reader.push(Some(item));
+        assert_eq!(reader.take().entries.len(), 1);
+        assert!(reader.take().entries.is_empty());
+    }
+}

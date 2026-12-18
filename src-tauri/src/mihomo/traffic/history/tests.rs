@@ -1,0 +1,443 @@
+//! 仅用临时数据库和合成连接验证累计值、跨页流向、保留窗口与数据最小化。
+use super::*;
+
+impl Recorder {
+    /// 老用例只描述活动连接，补齐对应的全局计数，已断开的流量不从全局值扣除。
+    fn record(&mut self, local: &Path, snapshot: &Snapshot, now: i64) {
+        let mut data = snapshot.clone();
+        data.upload_total = self.baseline.up;
+        data.download_total = self.baseline.down;
+        for row in data.connections.iter().flatten() {
+            let raw = self
+                .baseline
+                .connections
+                .get(&row.id)
+                .map(|v| v.raw)
+                .unwrap_or_default();
+            data.upload_total += super::super::delta(row.upload, raw.up);
+            data.download_total += super::super::delta(row.download, raw.down);
+        }
+        self.sample(local, &data, now, 1.0, false).unwrap();
+    }
+}
+
+/// 构造真实字段格式，包含不应写入数据库的路径、URL 和凭据。
+fn sample(n: usize, download: u64) -> Snapshot {
+    let rows=(0..n).map(|i|json!({
+        "id":format!("id-{i}"), "upload":7,"download":download,
+        "metadata":{"process":r"C:\private\Weixin.exe","processPath":r"C:\private\Weixin.exe",
+            "host":if i%2==0 {"a.example"}else{"b.example"},"sourceIP":"127.0.0.1",
+            "sourcePort":4520,"destinationIP":"192.0.2.1","destinationPort":"443","network":"tcp",
+            "user":"private-token","url":"https://private-url"},
+        "rule":"ProcessPath","rulePayload":r"C:\private\Weixin.exe",
+        "chains":[if i%2==0{"DIRECT"}else{"HK"},"policy"]
+    })).collect::<Vec<_>>();
+    let mut snapshot: Snapshot = serde_json::from_value(json!({"connections":rows})).unwrap();
+    snapshot.identify();
+    snapshot
+}
+
+/// 同一个 ID 重复出现不累加累计值。停止采样并重开后仍可按原条件查到。
+#[test]
+fn persists_latest_observation_and_redacts_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    assert_eq!(query(local, Filter::default(), 0).unwrap()["total"], 0);
+    assert!(!local.join(FILE).exists());
+    let mut recorder = Recorder::default();
+    recorder.record(local, &sample(2, 10), 100);
+    recorder.record(local, &sample(1, 22), 200);
+    drop(recorder);
+    let result = query(local, Filter::default(), 0).unwrap();
+    assert_eq!(result["total"], 2);
+    assert_eq!(result["download"], 32);
+    let one = query(
+        local,
+        Filter {
+            start: Some(200),
+            end: Some(201),
+            route: "direct".into(),
+            protocol: "TCP".into(),
+            query: "A.EXAMPLE".into(),
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let row = &one["rows"][0];
+    assert_eq!(one["total"], 1);
+    assert_eq!(row["started"], 100);
+    assert_eq!(row["seen"], 200);
+    assert_eq!(row["metadata"]["sourcePort"], "4520");
+    assert_eq!(row["metadata"]["process"], "Weixin.exe");
+    assert_eq!(row["chains"], json!(["DIRECT", "policy"]));
+    assert!(!result.to_string().contains("private"));
+    assert_eq!(query(local, Filter::default(), 200).unwrap()["total"], 1);
+    prune(local, 200).unwrap();
+    assert_eq!(query(local, Filter::default(), 0).unwrap()["total"], 1);
+    prune(local, 201).unwrap();
+    assert_eq!(query(local, Filter::default(), 0).unwrap()["total"], 0);
+}
+
+/// 空闲连接不每秒写库，消失和停机均回填最后一次确实看到该连接的时间。
+#[test]
+fn idle_rows_flush_on_disappearance_and_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut recorder = Recorder::default();
+    recorder.record(local, &sample(2, 10), 1000);
+    recorder.record(local, &sample(2, 10), 2000);
+    assert_eq!(query(local, Filter::default(), 2000).unwrap()["total"], 0);
+    recorder.record(local, &sample(1, 10), 3000);
+    recorder.finish(local);
+    let rows = query(local, Filter::default(), 0).unwrap();
+    assert_eq!(rows["rows"][0]["seen"], 2000);
+    assert_eq!(rows["rows"][1]["seen"], 3000);
+    assert_eq!(rows["download"], 20);
+}
+
+/// 翻页屏蔽新增记录。图表从所有命中明细聚合，计数和字节与明细汇总一致。
+#[test]
+fn filters_and_groups_all_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut recorder = Recorder::default();
+    recorder.record(local, &sample(65, 13), 100);
+    let first = query(local, Filter::default(), 0).unwrap();
+    assert_eq!(first["pageSize"], 10);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 10);
+    let snapshot = first["snapshot"].as_i64();
+    recorder.record(local, &sample(66, 13), 101);
+    let last = query(
+        local,
+        Filter {
+            page: 7,
+            snapshot,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(last["rows"].as_array().unwrap().len(), 5);
+    let flow = query(
+        local,
+        Filter {
+            flow: true,
+            snapshot,
+            query: "微信".into(),
+            aliases: vec!["weixin.exe".into()],
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(flow["targets"], 2);
+    assert_eq!(flow["total"], 65);
+    assert_eq!(flow["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(flow["download"], 65 * 13);
+    assert_eq!(flow["upload"], 65 * 7);
+    for row in flow["rows"].as_array().unwrap() {
+        let direct = row["metadata"]["host"] == "a.example";
+        assert_eq!(row["count"], if direct { 33 } else { 32 });
+        assert_eq!(row["chains"][0], if direct { "DIRECT" } else { "HK" });
+    }
+    let empty = query(
+        local,
+        Filter {
+            query: "' OR 1=1 --".into(),
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(empty["total"], 0);
+}
+
+/// 旧版按文件或产品生成了不同的标识。企业微信名称搜索须覆盖旧行，不触碰个人微信数据。
+#[test]
+fn wecom_search_includes_legacy_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut snapshot: Snapshot = serde_json::from_value(json!({"connections":[
+        {"id":"main","metadata":{"process":"WXWork.exe"},"download":10},
+        {"id":"web","metadata":{"process":"WXWorkWeb.exe"},"download":20},
+        {"id":"personal","metadata":{"process":"WeChat.exe"},"download":50}
+    ]}))
+    .unwrap();
+    snapshot.identify();
+    Recorder::default().record(local, &snapshot, 1000);
+    let db = open(local).unwrap();
+    db.execute(
+        "UPDATE connections SET app_id='product:old', product='WXWorkWeb' WHERE id='web'",
+        [],
+    )
+    .unwrap();
+    for flow in [false, true] {
+        let rows = query(
+            local,
+            Filter {
+                query: "企业微信".into(),
+                aliases: vec!["wxwork.exe".into(), "wxworkweb.exe".into()],
+                flow,
+                ..Default::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(rows["total"], 2);
+        assert_eq!(rows["download"], 30);
+    }
+}
+
+/// 同一份连接快照的实时归属和落库结果一致。同名同进程、同出口同目标的独立安装不可在 SQL 汇总时串组。
+#[test]
+fn identity_round_trip_and_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut snapshot = json!({"connections":[
+        {"id":"a","metadata":{"process":"Product.exe","processPath":r"C:\Apps\Product\resources\Product.exe","host":"example.test"},"download":10},
+        {"id":"b","metadata":{"process":"Product.exe","processPath":r"D:\Apps\Product\resources\Product.exe","host":"example.test"},"download":20},
+        {"id":"c","metadata":{"process":"codex.exe","processPath":r"D:\ChatGPT\resources\codex.exe","host":"example.test"},"download":30},
+        {"id":"d","metadata":{"process":"codex.exe","processPath":r"D:\CLI\codex.exe","host":"example.test"},"download":40}
+    ]});
+    let mut sample: Snapshot = serde_json::from_value(snapshot.clone()).unwrap();
+    sample.identify();
+    applications::attach(&mut snapshot);
+    let mut recorder = Recorder::default();
+    recorder.record(local, &sample, 1000);
+    drop(recorder);
+    let list = query(local, Filter::default(), 0).unwrap();
+    for row in list["rows"].as_array().unwrap() {
+        let live = snapshot["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == row["id"])
+            .unwrap();
+        assert_eq!(live["appId"], row["appId"]);
+        assert_eq!(live["product"], row["product"]);
+    }
+    assert!(!list.to_string().contains("resources"));
+    let flow = query(
+        local,
+        Filter {
+            flow: true,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    // 两个独立安装各占一条流向，两条同进程、同目标的 ChatGPT 连接合为一条。
+    let paths = flow["rows"].as_array().unwrap();
+    assert_eq!(paths.len(), 3);
+    let chat_path = paths
+        .iter()
+        .find(|row| row["appId"] == "brand:chatgpt")
+        .unwrap();
+    assert_eq!(chat_path["count"], 2);
+    assert_eq!(chat_path["download"], 70);
+    assert_eq!(flow["download"], 100);
+    let chat = query(
+        local,
+        Filter {
+            query: "ChatGPT".into(),
+            aliases: vec!["codex.exe".into()],
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(chat["total"], 2);
+    assert_eq!(chat["download"], 70);
+}
+
+/// 同一条连接连续跨日，列表和流向都须拆分上传与下载，整段查询仍只算一条连接。
+#[test]
+fn midnight_totals_and_independent_retention() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mid = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:00:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let mut recorder = Recorder::default();
+    let mut snap = sample(1, 100);
+    snap.download_total = 120;
+    snap.upload_total = 10;
+    recorder
+        .sample(local, &snap, mid - 1000, 1.0, false)
+        .unwrap();
+    let row = &mut snap.connections.as_mut().unwrap()[0];
+    row.download = 150;
+    row.upload = 17;
+    snap.download_total = 180;
+    snap.upload_total = 24;
+    recorder.sample(local, &snap, mid, 1.0, false).unwrap();
+    recorder
+        .sample(local, &snap, mid + 1000, 1.0, false)
+        .unwrap();
+    recorder.finish(local);
+    let db = open(local).unwrap();
+    for (start, down, up, known_down, known_up) in
+        [(mid - 86400000, 120, 10, 100, 7), (mid, 60, 14, 50, 10)]
+    {
+        let end = start + 86400000;
+        let hours = storage::range(&db, start as u64 / 1000, end as u64 / 1000).unwrap();
+        assert_eq!(hours.len(), 1);
+        let h = hours.values().next().unwrap();
+        assert_eq!((h.down, h.up, h.direct), (down, up, known_up + known_down));
+        for flow in [true, false] {
+            let filter = || Filter {
+                start: Some(start),
+                end: Some(end),
+                flow,
+                ..Default::default()
+            };
+            let page = query(local, filter(), 0).unwrap();
+            assert_eq!(page["total"], 1);
+            assert_eq!(page["download"], down);
+            assert_eq!(page["upload"], up);
+            assert_eq!(page["rows"][0]["download"], known_down);
+            assert_eq!(page["rows"][0]["upload"], known_up);
+            assert_eq!(page["extraDownload"], down - known_down);
+            assert_eq!(page["extraUpload"], up - known_up);
+            let direct = query(
+                local,
+                Filter {
+                    route: "direct".into(),
+                    ..filter()
+                },
+                0,
+            )
+            .unwrap();
+            assert_eq!(direct["download"], known_down);
+            assert_eq!(direct["upload"], known_up);
+        }
+    }
+    let both = query(local, Filter::default(), 0).unwrap();
+    assert_eq!(both["total"], 1);
+    assert_eq!(both["download"], 180);
+    assert_eq!(both["rows"][0]["download"], 150);
+    assert_eq!(cutoff(mid + 15123, 1), mid);
+    // 定时清理尚未运行时也不能把前一天的分段带入新窗口。
+    assert_eq!(
+        query(local, Filter::default(), mid).unwrap()["download"],
+        60
+    );
+    prune(local, mid).unwrap();
+    assert_eq!(query(local, Filter::default(), 0).unwrap()["download"], 60);
+    assert_eq!(storage::range(&db, 0, u64::MAX).unwrap().len(), 2);
+    assert_eq!(
+        db.query_row("SELECT download FROM connections", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        50
+    );
+    super::super::clear(local).unwrap();
+    assert_eq!(query(local, Filter::default(), 0).unwrap()["upload"], 14);
+    assert!(storage::range(&db, 0, u64::MAX).unwrap().is_empty());
+}
+
+/// 中途清空只重新计算之后的流量。没有活跃明细也应统计短连接，不伪造记录。
+#[test]
+fn clear_active_and_short_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut r = Recorder::default();
+    for (n, clear) in [(10, false), (15, true), (19, false)] {
+        let mut s = sample(1, n);
+        s.download_total = n;
+        s.upload_total = 7;
+        r.sample(local, &s, 1000, 1.0, clear).unwrap();
+    }
+    let db = open(local).unwrap();
+    let h = storage::range(&db, 0, u64::MAX)
+        .unwrap()
+        .remove(&0)
+        .unwrap();
+    assert_eq!((h.up, h.down, h.direct), (0, 4, 4));
+    assert_eq!(h.apps.values().sum::<u64>(), 4);
+    assert_eq!(query(local, Filter::default(), 0).unwrap()["download"], 19);
+    let s = Snapshot {
+        download_total: 36,
+        upload_total: 11,
+        ..Default::default()
+    };
+    r.sample(local, &s, 3600000, 1.0, false).unwrap();
+    let page = query(
+        local,
+        Filter {
+            start: Some(3600000),
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(page["total"], 0);
+    assert_eq!(page["extraDownload"], 17);
+    assert_eq!(page["upload"], 4);
+    assert_eq!(storage::range(&db, 3600, 7200).unwrap()[&3600].down, 17);
+}
+
+/// 故意让汇总写入失败，连接分段和内存基线都必须回滚，下一次重试不能多算。
+#[test]
+fn failed_write_retries_both_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let db = open(local).unwrap();
+    let mut r = Recorder::default();
+    let mut s = sample(1, 80);
+    s.upload_total = 7;
+    s.download_total = 80;
+    db.execute_batch(
+        "CREATE TRIGGER fail BEFORE INSERT ON traffic_hours BEGIN SELECT raise(ABORT,'test'); END;",
+    )
+    .unwrap();
+    assert!(r.sample(local, &s, 100, 1.0, false).is_err());
+    assert_eq!(query(local, Filter::default(), 0).unwrap()["total"], 0);
+    db.execute_batch("DROP TRIGGER fail;").unwrap();
+    r.sample(local, &s, 200, 1.0, false).unwrap();
+    r.sample(local, &s, 300, 1.0, false).unwrap();
+    assert_eq!(query(local, Filter::default(), 0).unwrap()["download"], 80);
+    assert_eq!(storage::range(&db, 0, 3600).unwrap()[&0].down, 80);
+}
+
+/// 已保存的跨小时差额按整个查询窗口相抵，未归属总量不冒充明细。
+#[test]
+fn saved_balances_do_not_create_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let db = open(local).unwrap();
+    db.execute_batch("INSERT INTO connections VALUES(1,'old',1000,3600000,'app.exe','','TCP','test','','','','','DIRECT','direct','[]','','',70,6,'');
+        INSERT INTO connection_hours VALUES(1,3600,3600000,70,6);
+        INSERT INTO traffic_hours VALUES(0,4,50,54,0),(3600,4,50,54,0);
+        INSERT INTO history_extra VALUES(0,0,0,50,4),(3600,0,0,-20,-2);").unwrap();
+    for flow in [false, true] {
+        let page = query(
+            local,
+            Filter {
+                flow,
+                ..Default::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["download"], 100);
+        assert_eq!(page["upload"], 8);
+        assert_eq!(page["extraDownload"], 30);
+        assert_eq!(page["rows"][0]["download"], 70);
+    }
+    assert_eq!(storage::range(&db, 0, 7200).unwrap().len(), 2);
+    assert_eq!(
+        query(
+            local,
+            Filter {
+                query: "app.exe".into(),
+                ..Default::default()
+            },
+            0
+        )
+        .unwrap()["download"],
+        70
+    );
+}

@@ -1,0 +1,22 @@
+{
+  "identifier": "desktop",
+  "description": "仅允许本地主窗口调用客户端和桌面命令、管理桌面事件监听和操作窗口标题栏",
+  "local": true,
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-client",
+    "allow-desktop-preferences",
+    "allow-desktop-update",
+    "allow-desktop-status",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close"
+  ]
+}
