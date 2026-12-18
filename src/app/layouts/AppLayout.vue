@@ -108,7 +108,7 @@ const dark = computed(() => store.config.get('dark'))
       <Download :size="18" />
       <div>
         <b>{{ t('发现新版本', 'Update available') }} · {{ updatePrompt.tag }}</b>
-        <small>{{ updatePrompt.prerelease ? t('预发行版', 'Pre-release') : t('稳定版', 'Stable') }}</small>
+        <small>{{ updatePrompt.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}</small>
       </div>
       <button type="button" class="download" :disabled="opening" @click="download">
         {{ t('前往下载', 'Download') }}

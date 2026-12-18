@@ -3,6 +3,10 @@
     "beforeBundleCommand": "node src-tauri/service/bundle.mjs"
   },
   "bundle": {
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": { "installerHooks": "installer/upgrade.nsh" }
+    },
     "resources": { "binaries/windows/": "" }
   }
 }

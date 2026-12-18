@@ -13,8 +13,8 @@ const OFFICIAL: &str = "fortunatex-init/clash-bee";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Channel {
-    Stable,
     #[default]
+    Stable,
     Preview,
 }
 
@@ -80,7 +80,7 @@ fn describe(data: &Value, channel: Channel) -> Result<Value> {
         })
         .max_by(|a, b| a.2.cmp_precedence(&b.2).then_with(|| b.3.cmp(&a.3)))
         .ok_or(match channel {
-            Channel::Stable => "暂未发布稳定版",
+            Channel::Stable => "暂未发布正式版",
             Channel::Preview => INVALID,
         })?;
     let now = Version::parse(CURRENT).map_err(|_| INVALID)?;

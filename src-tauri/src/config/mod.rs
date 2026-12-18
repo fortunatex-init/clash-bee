@@ -31,7 +31,7 @@ struct Settings {
     /// 缺省开启。关闭只影响启动检查，不影响手动检查和订阅更新。
     #[serde(skip_serializing_if = "Option::is_none")]
     auto_check_updates: Option<bool>,
-    /// 更新渠道与订阅配置无关，预发行渠道也接收稳定版本。
+    /// 未设置时只接收正式版，用户选择预发行版后保留该偏好。
     update_channel: updates::Channel,
     /// 仅保存本机确认过的声明修订号，不随订阅或加密备份转移。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1212,7 +1212,7 @@ mod tests {
         assert_eq!(view["settings"]["logRetentionDays"], 7);
     }
 
-    /// 检查旧配置的读写兼容性，单项变更不能重置桌面设置、更新源或其他偏好。
+    /// 检查旧配置的读写兼容性，单项变更不能重置桌面设置、更新渠道或其他偏好。
     #[test]
     fn global_changes_preserve_yaml_keys_and_other_preferences() {
         let dir = tempfile::tempdir().unwrap();
@@ -1224,6 +1224,7 @@ mod tests {
         fs::write(&storage.settings, original).unwrap();
         let view = execute_in(&storage, Request::Load).unwrap();
         assert_eq!(view["settings"]["language"], "auto");
+        assert_eq!(view["settings"]["updateChannel"], "stable");
         assert_eq!(fs::read(&storage.settings).unwrap(), original);
 
         let desktop = serde_json::from_value(json!({
@@ -1238,7 +1239,7 @@ mod tests {
         storage
             .set_setting(
                 &mut settings,
-                GlobalChange::UpdateSettings(Some(false), Some(updates::Channel::Stable)),
+                GlobalChange::UpdateSettings(Some(false), Some(updates::Channel::Preview)),
             )
             .unwrap();
         execute_in(
@@ -1270,7 +1271,7 @@ mod tests {
                     "shortcuts": {"window": "Ctrl+F1"}
                 },
                 "autoCheckUpdates": false,
-                "updateChannel": "stable",
+                "updateChannel": "preview",
                 "dark": false,
                 "sidebarCollapsed": true,
                 "connectionEnabled": false,
@@ -1293,14 +1294,14 @@ mod tests {
         let view = execute_in(&storage, Request::Load).unwrap();
         assert!(view["settings"].get("updateRepository").is_none());
         assert_eq!(view["settings"]["autoCheckUpdates"], true);
-        assert_eq!(view["settings"]["updateChannel"], "stable");
+        assert_eq!(view["settings"]["updateChannel"], "preview");
         assert!(storage.read_settings().unwrap().notice_revision.is_none());
         storage
             .set_setting(&mut settings, GlobalChange::AcceptNotice)
             .unwrap();
         let accepted = storage.read_settings().unwrap();
         assert_eq!(accepted.notice_revision, Some(NOTICE_REVISION));
-        assert_eq!(accepted.update_channel, updates::Channel::Stable);
+        assert_eq!(accepted.update_channel, updates::Channel::Preview);
     }
 
     /// 用临时文件模拟转发快照，不启动内核。仅记录当前订阅的已知状态，旧开关不参与恢复。

@@ -282,13 +282,13 @@ async function submit() {
           <div class="update-row">
             <label for="update-channel">{{ t('更新渠道', 'Update channel') }}</label>
             <select id="update-channel" :value="preferences.channel" :disabled="pending" @change="selectChannel">
-              <option value="stable">{{ t('稳定版', 'Stable') }}</option>
+              <option value="stable">{{ t('正式版', 'Stable') }}</option>
               <option value="preview">{{ t('预发行版', 'Pre-release') }}</option>
             </select>
           </div>
           <p>{{ preferences.channel === 'preview'
-            ? t('接收稳定版和预发行版，预发行版可能不稳定。', 'Includes stable and pre-release builds. Pre-releases may be unstable.')
-            : t('仅接收稳定版。', 'Only stable releases are included.') }}</p>
+            ? t('接收正式版和预发行版，预发行版可能不稳定。', 'Includes stable and pre-release builds. Pre-releases may be unstable.')
+            : t('仅接收正式版。', 'Only stable releases are included.') }}</p>
         </template>
         <p v-else>{{ t('无法读取本地配置') }}</p>
         <div v-if="release" class="result">
@@ -298,7 +298,7 @@ async function submit() {
                 ? t('发现新版本', 'Update available')
                 : t('没有可用更新', 'No update available')
             }}
-            · {{ release.tag }} · {{ release.prerelease ? t('预发行版', 'Pre-release') : t('稳定版', 'Stable') }}</strong
+            · {{ release.tag }} · {{ release.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}</strong
           >
           <p v-if="release.available">
             {{

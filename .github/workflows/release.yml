@@ -1,6 +1,6 @@
 name: Desktop release
 
-# 手动运行只生成三端构建产物。只有推送已存在的版本标签才能发布。
+# 手动从 master 发布源码版本，或推送与源码一致的标签。两种入口共用检查和发布流程。
 on:
   workflow_dispatch:
   push:
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/master' || (github.event_name == 'push' && github.ref_type == 'tag')
+    if: github.ref == 'refs/heads/master' || github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -44,15 +44,13 @@ jobs:
           PY
           )
           tag="v$version"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
-              echo "::error::Version mismatch. Source expects $tag"
-              exit 1
-            fi
-            if gh release view "$tag" > /dev/null 2>&1; then
-              echo "::error::Release $tag already exists"
-              exit 1
-            fi
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Version mismatch. Source expects $tag"
+            exit 1
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "::error::Release $tag already exists"
+            exit 1
           fi
           # 仅对已合入 master 的提交使用发布密钥。
           status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...master" --jq .status)
@@ -84,6 +82,8 @@ jobs:
         with:
           node-version: '24'
       - uses: pnpm/action-setup@v6
+        with:
+          cache: true
       - run: pnpm install --frozen-lockfile
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
@@ -94,6 +94,9 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libxdo-dev libx11-dev libxcb1-dev
       - run: rustup toolchain install stable --profile minimal --no-self-update
+      - uses: ./.github/actions/rust-cache
+        with:
+          profile: release
       - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       # 独立的 CI 服务身份。缺失时中止，避免 build.rs 临时生成不兼容的新密钥。
       - name: Prepare Windows service signing
@@ -170,8 +173,8 @@ jobs:
           compression-level: 0
 
   publish:
-    # 手动试打包不会拿到发布权限，也不会创建标签或 Release。
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # 同一版本的手动运行和标签推送不能并发写入发布页。
+    concurrency: publish-${{ needs.prepare.outputs.tag }}
     needs: [prepare, build]
     runs-on: ubuntu-24.04
     permissions:
@@ -190,7 +193,14 @@ jobs:
           set -euo pipefail
           run=$(gh run list --workflow desktop-checks.yml --commit "$GITHUB_SHA" --branch master --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           test -n "$run" || { echo "::error::Run Desktop checks on master first"; exit 1; }
-          gh run watch "$run" --exit-status --interval 20
+          while true; do
+            result=$(gh api "repos/$GH_REPO/actions/runs/$run" --jq '.conclusion // "pending"')
+            case "$result" in
+              success) break ;;
+              pending) sleep 20 ;;
+              *) echo "::error::Desktop checks ended with $result"; exit 1 ;;
+            esac
+          done
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -205,8 +215,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF_NAME" = "$TAG"
-          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          # 手动发布可创建标签。已有标签必须指向本次构建，不能覆盖或挪动。
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+            target=(--verify-tag)
+          else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$GITHUB_REF" = refs/heads/master
+            test "$(gh api "repos/$GH_REPO/branches/master" --jq .commit.sha)" = "$GITHUB_SHA"
+            target=(--target "$GITHUB_SHA")
+          fi
           version="${TAG#v}"
           prefix="Clash-Bee-$version"
           files=("$prefix-windows-x64.exe" "$prefix-macos-arm64.dmg" "$prefix-linux-x64.AppImage")
@@ -244,5 +263,11 @@ jobs:
             printf '\n## 本次更新\n\n' >> notes.md
             cat changes.md >> notes.md
           fi
-          gh release create "$TAG" --verify-tag "${files[@]}" SHA256SUMS.txt \
+          gh release create "$TAG" "${target[@]}" "${files[@]}" SHA256SUMS.txt \
             --title "Clash Bee $TAG" --notes-file notes.md "${flags[@]}"
+
+      - name: Verify published assets and retire matching release candidates
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ../.github/scripts/verify_release.py

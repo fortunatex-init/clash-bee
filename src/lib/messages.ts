@@ -7,7 +7,7 @@ export const english: Readonly<Record<string, string>> = {
   '本地配置已更新，请重新预览备份': 'Your local settings changed. Preview the backup again.',
   '请先关闭 Clash Bee 代理再恢复备份': 'Switch off the Clash Bee proxy before restoring.',
   未找到有效的客户端版本: 'No client release found.',
-  暂未发布稳定版: 'No stable release yet.',
+  暂未发布正式版: 'No stable release yet.',
   '无法检查客户端更新，请检查网络或稍后重试':
     'Update check failed. Check your network or try again later.',
   '仓库不存在或未公开': 'Repository unavailable or private.',

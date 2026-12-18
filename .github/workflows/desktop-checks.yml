@@ -37,6 +37,8 @@ jobs:
 
       # 从 package.json 的 packageManager 读取精确版本。
       - uses: pnpm/action-setup@v6
+        with:
+          cache: true
 
       - name: Install locked frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -54,7 +56,10 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustc -vV
-          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - uses: ./.github/actions/rust-cache
+        with:
+          profile: debug
+      - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
 
       # Tauri 的 beforeBuildCommand 会执行 vue-tsc 和 Vite，build.rs 校验 Mihomo 与 GEO。
       - name: Build native desktop application
