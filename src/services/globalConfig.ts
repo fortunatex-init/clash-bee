@@ -12,7 +12,7 @@ import {
   type DesktopChange,
   type DesktopView,
   type GlobalPreferences,
-  type UpdateSource,
+  type UpdateSettings,
 } from '@/types/globalConfig'
 
 type Key = keyof GlobalPreferences
@@ -128,19 +128,19 @@ export function createGlobalConfig(
     current[key] = value
   }
 
-  /** 普通偏好同步读取。desktop 和 updateSource（含 updateRepository）按需回读原生视图。 */
+  /** 普通偏好同步读取。desktop 和 updateSettings按需回读原生视图。 */
   function get<K extends Key>(key: K): GlobalPreferences[K]
   function get(key: 'activeProfile'): string | null
   function get(key: 'desktop'): Promise<DesktopView>
-  function get(key: 'updateSource'): Promise<UpdateSource>
-  function get(key: Key | 'activeProfile' | 'desktop' | 'updateSource') {
+  function get(key: 'updateSettings'): Promise<UpdateSettings>
+  function get(key: Key | 'activeProfile' | 'desktop' | 'updateSettings') {
     switch (key) {
       case 'activeProfile':
         return activeId.value
       case 'desktop':
         return invoke<DesktopView>('desktop_preferences')
-      case 'updateSource':
-        return client<UpdateSource>({ action: 'updateSource' })
+      case 'updateSettings':
+        return client<UpdateSettings>({ action: 'updateSettings' })
       default:
         return current[key]
     }
@@ -151,14 +151,14 @@ export function createGlobalConfig(
   function set(key: RetentionKey, days: number): Promise<boolean>
   function set(key: 'activeProfile', id: string): Promise<boolean>
   function set(key: 'desktop', change: DesktopChange): Promise<DesktopView>
-  function set(key: 'updateSource', repository: string): Promise<UpdateSource>
+  function set(key: 'updateSettings', change: Partial<Pick<UpdateSettings, 'automatic' | 'channel'>>): Promise<UpdateSettings>
   function set(
     ...change:
       | PreferenceChange
       | [RetentionKey, number]
       | ['activeProfile', string]
       | ['desktop', DesktopChange]
-      | ['updateSource', string]
+      | ['updateSettings', Partial<Pick<UpdateSettings, 'automatic' | 'channel'>>]
   ) {
     switch (change[0]) {
       case 'connectionRetentionDays':
@@ -169,8 +169,8 @@ export function createGlobalConfig(
         return activate(change[1])
       case 'desktop':
         return invoke<DesktopView>('desktop_update', { change: change[1] })
-      case 'updateSource':
-        return client<UpdateSource>({ action: 'updateSource', repository: change[1] })
+      case 'updateSettings':
+        return client<UpdateSettings>({ action: 'updateSettings', ...change[1] })
       default:
         return save(change)
     }

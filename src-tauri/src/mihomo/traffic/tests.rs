@@ -209,10 +209,15 @@ fn grouped_apps_keep_totals() {
     let dir = tempfile::tempdir().unwrap();
     let db = storage::open(dir.path()).unwrap();
     let mut b = history::Recorder::default();
+    // Windows 可从安装目录识别内置 Node，Unix 使用原生程序名，避免依赖本机进程树。
+    #[cfg(windows)]
+    let cursor = json!({"process":"node.exe","processPath":r"D:\Private\Cursor\resources\node.exe","host":"b.test"});
+    #[cfg(unix)]
+    let cursor = json!({"process":"cursor","processPath":"/Private/cursor","host":"b.test"});
     let mut snapshot:Snapshot=serde_json::from_value(json!({"downloadTotal":60,"connections":[
             {"id":"test-alpha","metadata":{"process":"Steam.exe","processPath":r"C:\Private\Steam\Steam.exe","host":"a.test"},"download":10,"chains":["DIRECT"]},
             {"id":"test-beta","metadata":{"process":"SteamWebHelper.exe","host":"a.test"},"download":20,"chains":["DIRECT"]},
-            {"id":"test-gamma","metadata":{"process":"node.exe","processPath":r"D:\Private\Cursor\resources\node.exe","host":"b.test"},"download":30,"chains":["HK"]}
+            {"id":"test-gamma","metadata":cursor,"download":30,"chains":["HK"]}
         ]})).unwrap();
     snapshot.identify();
     b.sample(dir.path(), &snapshot, 3600000, 1.0, false)

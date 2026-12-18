@@ -3,6 +3,7 @@ import { t, useDeviceLanguage } from '@/lib/i18n'
 import { onMounted, onUnmounted } from 'vue'
 import { desktop, useDesktop } from '@/features/desktop/desktop'
 import { useTraffic } from '@/features/traffic/store'
+import { checkOnStartup } from '@/features/maintenance/updates'
 import { useAutoUpdate } from '@/features/subscriptions/useAutoUpdate'
 import TunServiceDialog from '@/features/core/TunServiceDialog.vue'
 import AppLayout from '@/app/layouts/AppLayout.vue'
@@ -15,7 +16,9 @@ const store = useSubscriptionStore()
 useDeviceLanguage()
 useDesktop()
 useAutoUpdate()
-onMounted(store.load)
+onMounted(async () => {
+  if ((await store.load()) && desktop) void checkOnStartup()
+})
 // 后台采样由 Rust 负责，界面只轮询已汇总的快照。
 const traffic = useTraffic()
 onMounted(() => traffic.poll())

@@ -172,6 +172,16 @@ svg {
   width: 37px;
   height: 37px;
 }
+.brand small {
+  display: block;
+  margin-top: 2px;
+  color: #b6ccea;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.2;
+  text-align: left;
+}
 .navpane nav {
   display: flex;
   flex-direction: column;

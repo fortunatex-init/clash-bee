@@ -1,15 +1,34 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { updatePrompt, resetPrompt, openReleasePage } from '@/features/maintenance/updates'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import CoreManager from '@/features/core/CoreManager.vue'
-import { Check, Moon, PanelLeftClose, PanelLeftOpen, Sun } from '@lucide/vue'
+import { Check, Download, X, Moon, PanelLeftClose, PanelLeftOpen, Sun } from '@lucide/vue'
 import { pages } from '@/app/router'
 import { useNotice } from '@/composables/useNotice'
 import { desktop } from '@/features/desktop/desktop'
+import { version as clientVersion } from '../../../package.json'
 import WindowControls from './WindowControls.vue'
 
-const { notice } = useNotice()
+const { notice, notify } = useNotice()
+const opening = ref(false)
+
+/** 提示只在窗口里显示，不打断静默启动。点击后由原生端再次核对仓库。 */
+async function download() {
+  const item = updatePrompt.value
+  if (!item || opening.value) return
+  opening.value = true
+  try {
+    await openReleasePage(item)
+    resetPrompt()
+  } catch {
+    notify(t('无法打开发布页面'))
+  } finally {
+    opening.value = false
+  }
+}
+
 const store = useSubscriptionStore()
 const compact = computed(() => store.config.get('sidebarCollapsed'))
 const dark = computed(() => store.config.get('dark'))
@@ -18,9 +37,14 @@ const dark = computed(() => store.config.get('dark'))
 <template>
   <div class="shell" :class="{ dark, compact, desktop }">
     <aside id="main-sidebar" class="navpane">
-      <button class="brand" :aria-label="t('Clash Bee 概览')" @click="$router.push('/')">
+      <button
+        class="brand"
+        :aria-label="t('Clash Bee 概览') + ' v' + clientVersion"
+        :title="'Clash Bee v' + clientVersion"
+        @click="$router.push('/')"
+      >
         <img src="/bee.svg" width="37" height="37" alt="" />
-        <span>Clash Bee</span>
+        <span>Clash Bee<small>v{{ clientVersion }}</small></span>
       </button>
       <nav :aria-label="t('主导航')">
         <button
@@ -80,8 +104,43 @@ const dark = computed(() => store.config.get('dark'))
         <div :key="$route.path" class="view"><slot /></div>
       </div>
     </main>
+    <aside v-if="updatePrompt" class="update-prompt" role="status">
+      <Download :size="18" />
+      <div>
+        <b>{{ t('发现新版本', 'Update available') }} · {{ updatePrompt.tag }}</b>
+        <small>{{ updatePrompt.prerelease ? t('预发行版', 'Pre-release') : t('稳定版', 'Stable') }}</small>
+      </div>
+      <button type="button" class="download" :disabled="opening" @click="download">
+        {{ t('前往下载', 'Download') }}
+      </button>
+      <button type="button" :aria-label="t('关闭', 'Close')" @click="resetPrompt">
+        <X :size="16" />
+      </button>
+    </aside>
     <Transition name="toast">
       <div v-if="notice" class="message" role="status"><Check :size="17" />{{ notice }}</div>
     </Transition>
   </div>
 </template>
+
+<style scoped>
+.update-prompt {
+  position: fixed;
+  z-index: 20;
+  right: 24px;
+  bottom: 24px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 32px #102e601f;
+  font-size: 13px;
+}
+.update-prompt > svg, .download { color: var(--brand); }
+.update-prompt b { display: block; max-width: 34vw; overflow-wrap: anywhere; }
+.update-prompt small { font-size: 12px; color: var(--quiet); }
+</style>

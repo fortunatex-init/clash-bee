@@ -95,6 +95,7 @@ pub(super) fn listen(app: &AppHandle) {
         let handle = app.clone();
         window.on_window_event(move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event
+                && super::accepted(&handle)
                 && handle.state::<Desktop>().close.load(Ordering::Relaxed)
                 && hide(&handle)
             {

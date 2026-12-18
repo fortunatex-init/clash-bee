@@ -43,17 +43,30 @@ impl Command {
     }
 }
 
-/// 只在桌面进程首次成功载入配置时提供恢复指令，刷新页面和恢复备份不重复连接。
+/// 用户未确认即退出时，不能把上次连接状态改写成断开。
+static FIRST_LOAD: AtomicBool = AtomicBool::new(true);
+
+/// 只在桌面进程首次成功载入配置时提供恢复和更新检查指令。
 fn mark_startup(snapshot: &mut serde_json::Value, first_load: &AtomicBool) {
-    if first_load.swap(false, Ordering::Relaxed) && snapshot["settings"]["lastConnected"] == true {
+    if !first_load.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    if !(cfg!(debug_assertions) && std::env::var_os("CLASH_BEE_TEST_DIR").is_some())
+        && snapshot["settings"]["autoCheckUpdates"] != false
+    {
+        snapshot["checkUpdates"] = true.into();
+    }
+    if snapshot["settings"]["lastConnected"] == true {
         snapshot["restoreConnection"] = true.into();
     }
 }
 
 /// 文件、网络和内核请求在后台执行，不阻塞桌面窗口。开发桥不参与桌面启动恢复。
 #[tauri::command]
-async fn client(request: Command) -> Result<serde_json::Value, String> {
-    static FIRST_LOAD: AtomicBool = AtomicBool::new(true);
+async fn client(app: tauri::AppHandle, request: Command) -> Result<serde_json::Value, String> {
+    if !desktop::accepted(&app) {
+        return Err("请先确认使用声明".into());
+    }
     let loading = matches!(request, Command::Config(config::Request::Load));
     let mut result = tauri::async_runtime::spawn_blocking(move || request.execute())
         .await
@@ -129,6 +142,7 @@ pub fn run_desktop(context: impl FnOnce() -> tauri::Context<tauri::Wry>) {
         .setup(desktop::setup)
         .invoke_handler(tauri::generate_handler![
             client,
+            desktop::desktop_notice,
             desktop::desktop_preferences,
             desktop::desktop_update,
             desktop::desktop_status
@@ -137,7 +151,7 @@ pub fn run_desktop(context: impl FnOnce() -> tauri::Context<tauri::Wry>) {
         .expect("Clash Bee 窗口启动失败")
         .run(|_, event| {
             if let tauri::RunEvent::Exit = event {
-                if config::remember_before_exit().is_err() {
+                if !FIRST_LOAD.load(Ordering::Relaxed) && config::remember_before_exit().is_err() {
                     journal::client(
                         "error",
                         "无法保存退出时的连接状态",
@@ -162,6 +176,24 @@ fn restore_once_per_desktop_launch() {
         assert_eq!(initial["restoreConnection"] == true, online);
         let mut reload = serde_json::json!({"settings":{"lastConnected":true}});
         mark_startup(&mut reload, &first);
+        assert!(reload.get("checkUpdates").is_none());
         assert!(reload.get("restoreConnection").is_none());
+    }
+}
+
+/// 旧配置没有开关时默认检查，关闭后首次载入也不能产生自动检查指令。
+#[test]
+fn startup_update_preference() {
+    for enabled in [None, Some(true), Some(false)] {
+        let mut snapshot = serde_json::json!({"settings":{}});
+        if let Some(value) = enabled {
+            snapshot["settings"]["autoCheckUpdates"] = value.into();
+        }
+        mark_startup(&mut snapshot, &AtomicBool::new(true));
+        let isolated = cfg!(debug_assertions) && std::env::var_os("CLASH_BEE_TEST_DIR").is_some();
+        assert_eq!(
+            snapshot["checkUpdates"] == true,
+            enabled.unwrap_or(true) && !isolated
+        );
     }
 }

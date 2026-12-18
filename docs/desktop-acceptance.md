@@ -28,13 +28,19 @@ pnpm run tauri build -- --locked
 
 Windows 首次启用 TUN 时，应用可能请求安装独立服务。打包流程会构建并签名该服务。首次 Windows 构建生成的 `src-tauri/service/release.key` 用于保持发布身份，请单独备份，切勿提交到仓库或放入安装包。详细的服务兼容条件见 [Windows 独立服务与发布](#windows-独立服务与发布)。
 
+## GitHub 预发行版
+
+推送到 `master` 后，在 Actions 中运行 [Desktop prerelease](../.github/workflows/prerelease.yml)，或推送与当前版本匹配的 `vX.Y.Z` 标签。手动运行会在发布时为已检查的提交创建标签。两种方式都要求同一提交的 [Desktop checks](../.github/workflows/desktop-checks.yml) 在 `master` 通过。已有版本不会被覆盖。
+
+发布任务生成 Windows x64 安装程序、macOS Apple Silicon 磁盘映像、Linux x64 AppImage 和 SHA-256 校验文件。Windows 服务使用仓库 Secret `CLASH_BEE_SERVICE_KEY` 中独立生成的 32 字节签名种子（Base64），与本地调试身份分离。切勿将本机密钥上传到仓库。该签名只校验服务与客户端的配对关系，不替代操作系统代码签名。
+
 ## 自动检查范围
 
 [Desktop checks](../.github/workflows/desktop-checks.yml) 在拉取请求、推送到 `main` 或 `master`、手动触发时运行。三台 GitHub 托管机分别使用 Windows x64、macOS Apple Silicon 和 Ubuntu 24.04 x64 的原生工具链，任一平台失败时其余平台继续检查。
 
 工作流按锁文件安装依赖，执行 Tauri 调试构建、检查客户端与 Mihomo 文件和 Unix 执行权限，并在测试目录运行 Rust 测试。前端类型检查和 Vite 构建由 Tauri 的 `beforeBuildCommand` 触发。首次构建需要下载 `build.rs` 锁定的内核和 GEO 文件。若下载或摘要校验失败，先查网络与发布资产，保留校验。
 
-CI 不启动桌面窗口，不生成安装包。以下均为待执行的人工验收，按平台记录提交、系统版本、架构、桌面环境、结果和脱敏错误。未执行的项目标为“未测”。
+Desktop checks 不启动桌面窗口，不生成安装包。以下均为待执行的人工验收，按平台记录提交、系统版本、架构、桌面环境、结果和脱敏错误。未执行的项目标为“未测”。
 
 ## Windows 独立服务与发布
 

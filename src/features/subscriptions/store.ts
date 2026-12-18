@@ -103,6 +103,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
       loadSettings(snapshot.settings)
       apply(snapshot)
       if (snapshot.restoreConnection && profile.value) await traffic.setConnection(true)
+      return snapshot.checkUpdates === true
     } catch (e) {
       failure.value = e instanceof Error ? e.message : t('读取应用数据失败')
     } finally {

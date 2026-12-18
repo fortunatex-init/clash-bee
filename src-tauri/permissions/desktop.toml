@@ -17,3 +17,8 @@ commands.allow = ["desktop_update"]
 identifier = "allow-desktop-status"
 description = "允许将主窗口状态同步到托盘。"
 commands.allow = ["desktop_status"]
+
+[[permission]]
+identifier = "allow-desktop-notice"
+description = "允许主窗口查询与确认本机使用声明。"
+commands.allow = ["desktop_notice"]

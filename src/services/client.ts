@@ -2,12 +2,14 @@ import { clientError, t, type Language } from '@/lib/i18n'
 import { askForService, serviceInfo, type ServiceAction, type ServiceInfo } from './tun'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { Subscription, FieldId, SettingValue, NodeSort, DelaySettings } from '@/types/subscription'
-import type { BooleanPreference, GlobalPreferences, LogPageSize } from '@/types/globalConfig'
+import type { BooleanPreference, GlobalPreferences, LogPageSize, UpdateSettings } from '@/types/globalConfig'
 
 /** 启动、导入和刷新均使用后端过滤过的快照，前端不接触原始配置。 */
 export interface Snapshot {
   /** 仅桌面进程首次加载时由原生端提供，重新读取配置不会触发连接。 */
   restoreConnection?: boolean
+  /** 仅本机主窗口首次成功加载配置时触发。 */
+  checkUpdates?: boolean
   settings: Partial<GlobalPreferences> & { activeProfile: string | null }
   profiles: Subscription[]
 }
@@ -58,9 +60,9 @@ type Request =
   | { action: 'clearLogs'; source: LogSource }
   | { action: 'exportLogs'; filter: LogFilter; before?: number }
   | { action: 'load' }
-  | { action: 'updateSource'; repository?: string }
+  | { action: 'updateSettings'; automatic?: boolean; channel?: UpdateSettings['channel'] }
   | { action: 'checkUpdate' }
-  | { action: 'openRelease'; repository: string; tag: string }
+  | { action: 'openRelease'; tag: string }
   | { action: 'backup'; password: string }
   | { action: 'restore'; content: string; password: string; confirmation?: string }
   | { action: 'preview'; id: string; validate: boolean; reveal: boolean }

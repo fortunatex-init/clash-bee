@@ -28,9 +28,14 @@ struct Settings {
     /// 仅记录用户选择的桌面集成项，实际注册状态由系统确认。
     #[serde(default)]
     desktop: crate::desktop::Preferences,
-    /// 留空时不检查版本，来源只用于客户端正式版。
-    #[serde(skip_serializing_if = "String::is_empty")]
-    update_repository: String,
+    /// 缺省开启。关闭只影响启动检查，不影响手动检查和订阅更新。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_check_updates: Option<bool>,
+    /// 更新渠道与订阅配置无关，预发行渠道也接收稳定版本。
+    update_channel: updates::Channel,
+    /// 仅保存本机确认过的声明修订号，不随订阅或加密备份转移。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice_revision: Option<u16>,
     dark: bool,
     sidebar_collapsed: bool,
     /// 保留旧版界面偏好，不能据此推断内核是否成功运行过。
@@ -156,9 +161,10 @@ enum GlobalChange {
     HistoryRetention(HistoryScope, u16),
     LogPageSize(crate::journal::Source, u16),
     Desktop(crate::desktop::Preferences),
+    AcceptNotice,
     /// 仅原生端根据实际转发状态更新，不能通过普通偏好命令设置。
     LastConnected(bool),
-    UpdateRepository(String),
+    UpdateSettings(Option<bool>, Option<updates::Channel>),
     /// 调用前已确认订阅存在，切换时仍需等待内核应用成功。
     ActiveProfile(Uuid),
 }
@@ -184,12 +190,12 @@ struct Entry {
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Request {
     Load,
-    UpdateSource {
-        repository: Option<String>,
+    UpdateSettings {
+        automatic: Option<bool>,
+        channel: Option<updates::Channel>,
     },
     CheckUpdate,
     OpenRelease {
-        repository: String,
         tag: String,
     },
     /// 备份只接受密码，文件位置由桌面系统对话框决定。
@@ -478,12 +484,14 @@ impl Storage {
                 }
                 settings.last_connected = connected;
             }
-            GlobalChange::UpdateRepository(raw) => {
-                settings.update_repository = if raw.trim().is_empty() {
-                    String::new()
-                } else {
-                    updates::repository(&raw)?
-                };
+            GlobalChange::AcceptNotice => settings.notice_revision = Some(NOTICE_REVISION),
+            GlobalChange::UpdateSettings(automatic, channel) => {
+                if let Some(enabled) = automatic {
+                    settings.auto_check_updates = Some(enabled);
+                }
+                if let Some(channel) = channel {
+                    settings.update_channel = channel;
+                }
             }
             GlobalChange::ActiveProfile(id) => {
                 settings.active_profile = Some(id);
@@ -594,6 +602,20 @@ fn begin_change() -> Result<std::sync::MutexGuard<'static, ()>> {
     CHANGES.lock().map_err(|_| "本地配置暂时不可用".into())
 }
 
+/// 声明内容实质变更时才提升修订号，客户端小版本升级不重复询问。
+const NOTICE_REVISION: u16 = 1;
+
+/// 先写入成功再允许加载订阅，拒绝或关闭窗口不会留下确认记录。
+pub(crate) fn usage_notice(accept: bool) -> Result<bool> {
+    let _guard = begin_change()?;
+    let storage = Storage::open()?;
+    let mut settings = storage.read_settings()?;
+    if accept && settings.notice_revision != Some(NOTICE_REVISION) {
+        storage.set_setting(&mut settings, GlobalChange::AcceptNotice)?;
+    }
+    Ok(settings.notice_revision == Some(NOTICE_REVISION))
+}
+
 /// 与订阅及全局设置共用写锁，禁止读到正在回滚的配置。
 pub(crate) fn desktop_preferences() -> Result<crate::desktop::Preferences> {
     let _guard = begin_change()?;
@@ -666,9 +688,11 @@ fn commit(
 /// 订阅写入和重新加载作为同一项操作串行完成，独立测速不持有写锁。
 pub fn execute(request: Request) -> Result<Value> {
     match request {
-        Request::UpdateSource { repository } => return updates::settings(repository),
+        Request::UpdateSettings { automatic, channel } => {
+            return updates::settings(automatic, channel);
+        }
         Request::CheckUpdate => return updates::check(),
-        Request::OpenRelease { repository, tag } => return updates::open(repository, tag),
+        Request::OpenRelease { tag } => return updates::open(tag),
         Request::Preview {
             id,
             validate,
@@ -820,7 +844,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
     let mut entries: Vec<Entry> = read(&index)?;
     let known = |id: Uuid| entries.iter().find(|e| e.id == id).ok_or("订阅不存在");
     match request {
-        Request::UpdateSource { .. }
+        Request::UpdateSettings { .. }
         | Request::CheckUpdate
         | Request::OpenRelease { .. }
         | Request::Preview { .. }
@@ -1214,7 +1238,7 @@ mod tests {
         storage
             .set_setting(
                 &mut settings,
-                GlobalChange::UpdateRepository("https://github.com/demo/app.git".into()),
+                GlobalChange::UpdateSettings(Some(false), Some(updates::Channel::Stable)),
             )
             .unwrap();
         execute_in(
@@ -1245,7 +1269,8 @@ mod tests {
                     "silentAutostart": false,
                     "shortcuts": {"window": "Ctrl+F1"}
                 },
-                "updateRepository": "demo/app",
+                "autoCheckUpdates": false,
+                "updateChannel": "stable",
                 "dark": false,
                 "sidebarCollapsed": true,
                 "connectionEnabled": false,
@@ -1258,20 +1283,24 @@ mod tests {
             })
         );
         let mut settings = storage.read_settings().unwrap();
-        assert!(
-            storage
-                .set_setting(
-                    &mut settings,
-                    GlobalChange::UpdateRepository("../invalid".into())
-                )
-                .is_err()
-        );
-        assert_eq!(fs::read(&storage.settings).unwrap(), bytes);
+        assert_eq!(settings.auto_check_updates, Some(false));
         storage
-            .set_setting(&mut settings, GlobalChange::UpdateRepository(String::new()))
+            .set_setting(
+                &mut settings,
+                GlobalChange::UpdateSettings(Some(true), None),
+            )
             .unwrap();
         let view = execute_in(&storage, Request::Load).unwrap();
         assert!(view["settings"].get("updateRepository").is_none());
+        assert_eq!(view["settings"]["autoCheckUpdates"], true);
+        assert_eq!(view["settings"]["updateChannel"], "stable");
+        assert!(storage.read_settings().unwrap().notice_revision.is_none());
+        storage
+            .set_setting(&mut settings, GlobalChange::AcceptNotice)
+            .unwrap();
+        let accepted = storage.read_settings().unwrap();
+        assert_eq!(accepted.notice_revision, Some(NOTICE_REVISION));
+        assert_eq!(accepted.update_channel, updates::Channel::Stable);
     }
 
     /// 用临时文件模拟转发快照，不启动内核。仅记录当前订阅的已知状态，旧开关不参与恢复。

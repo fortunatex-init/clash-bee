@@ -41,10 +41,11 @@ export function validDays(value: unknown): value is number {
   )
 }
 
-/** 更新来源由原生端规范化，查询本机版本和发布源不联网。 */
-export interface UpdateSource {
+/** 客户端版本、自动检查开关和发布渠道均从本机读取。 */
+export interface UpdateSettings {
+  channel: 'stable' | 'preview'
   current: string
-  repository: string
+  automatic: boolean
   platform: string
   arch: string
 }

@@ -9,10 +9,10 @@ import {
   RotateCcw,
   X,
   ExternalLink,
-  Settings2,
 } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
+import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
 import { useNotice } from '@/composables/useNotice'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
@@ -20,14 +20,9 @@ import { useTraffic } from '@/features/traffic/store'
 import { eventTime } from '@/features/logs/useLogHistory'
 import { t, count } from '@/lib/i18n'
 import { client } from '@/services/client'
-import type { UpdateSource } from '@/types/globalConfig'
+import { resetPrompt, openReleasePage, type Release } from './updates'
+import type { UpdateSettings } from '@/types/globalConfig'
 
-interface Release {
-  repository: string
-  tag: string
-  available: boolean
-  asset: string | null
-}
 /** 确认只携带名称和本机文件指纹，订阅地址和配置不会回传前端。 */
 interface Inspection {
   revision: string
@@ -39,21 +34,17 @@ const { notify } = useNotice()
 const store = useSubscriptionStore()
 const traffic = useTraffic()
 const native = isTauri()
-const source = ref<UpdateSource>()
+const preferences = ref<UpdateSettings>()
 const release = ref<Release>()
 const modal = ref<HTMLDialogElement>()
 const visible = ref(false)
 const task = ref<Task>('update')
-const repository = ref('')
 const password = ref('')
 const repeated = ref('')
 const input = ref<File>()
 const inspection = ref<Inspection>()
 const error = ref('')
 const pending = ref(false)
-const sourceChanged = computed(
-  () => !!source.value && source.value.repository !== repository.value.trim(),
-)
 const title = computed(
   () =>
     ({
@@ -73,8 +64,7 @@ const published = computed(() =>
 )
 const primary = computed(() => {
   if (task.value === 'update') {
-    if (!source.value) return t('重新加载', 'Reload')
-    if (sourceChanged.value) return t('保存来源', 'Save source')
+    if (!preferences.value) return t('重新加载', 'Reload')
     return t('检查更新', 'Check for updates')
   }
   if (task.value === 'backup') return t('导出备份', 'Export backup')
@@ -82,15 +72,14 @@ const primary = computed(() => {
 })
 const disabled = computed(() => {
   if (pending.value) return true
-  if (task.value === 'update') return !!source.value && !sourceChanged.value && !source.value.repository
+  if (task.value === 'update') return false
   if (task.value === 'backup') return !password.value || !repeated.value
   return !input.value || !password.value || (!!inspection.value && (traffic.on || store.busy))
 })
 
-/** 加载基础信息只读取 settings.yml，应用启动或打开普通设置时不联网。 */
+/** 查询本地版本和更新偏好时不发起网络请求。 */
 async function readInfo() {
-  source.value = await store.config.get('updateSource')
-  repository.value = source.value.repository
+  preferences.value = await store.config.get('updateSettings')
 }
 onMounted(() => {
   void readInfo().catch(() => {
@@ -120,25 +109,44 @@ function invalidate() {
   release.value = undefined
 }
 
-/** 弹窗每次从本机保存的发布源和空密码打开。 */
+/** 每次打开弹窗时清空上次操作留下的结果。 */
 function show(next: Task) {
   reset()
   task.value = next
-  repository.value = source.value?.repository ?? ''
   visible.value = true
   modal.value?.showModal()
 }
 
-/** 按用户选择保存来源或检查正式版，修改来源后须重新检查。 */
-async function check() {
-  if (!source.value) return readInfo()
-  release.value = undefined
-  if (sourceChanged.value) {
-    source.value = await store.config.set('updateSource', repository.value.trim())
-    repository.value = source.value.repository
-    notify(t('已保存更新来源', 'Update source saved'))
-    return
+/** 单项改动立即落盘，失败时保留后端上次确认的值。 */
+async function saveUpdate(change: Partial<Pick<UpdateSettings, 'automatic' | 'channel'>>) {
+  if (pending.value || !preferences.value) return
+  pending.value = true
+  error.value = ''
+  try {
+    preferences.value = await store.config.set('updateSettings', change)
+    release.value = undefined
+    resetPrompt()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : t('本机操作失败')
+  } finally {
+    pending.value = false
   }
+}
+
+/** 下拉框在写入成功后再应用新选项，避免写入失败时显示错误的渠道。 */
+function selectChannel(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const channel = select.value
+  if (!preferences.value || (channel !== 'stable' && channel !== 'preview')) return
+  select.value = preferences.value.channel
+  void saveUpdate({ channel })
+}
+
+/** 手动检查不受启动开关限制。 */
+async function check() {
+  if (!preferences.value) return readInfo()
+  resetPrompt()
+  release.value = undefined
   release.value = await client<Release>({ action: 'checkUpdate' })
 }
 
@@ -148,7 +156,7 @@ async function openRelease() {
   if (!item || pending.value) return
   pending.value = true
   try {
-    await client({ action: 'openRelease', repository: item.repository, tag: item.tag })
+    await openReleasePage(item)
   } catch (e) {
     error.value = e instanceof Error ? e.message : t('本机操作失败')
   } finally {
@@ -221,12 +229,12 @@ async function submit() {
     <div class="manage-row">
       <h2 class="settings-heading">
         <RefreshCw aria-hidden="true" />
-        <span>{{ t('客户端更新', 'Client updates') }}<small v-if="source">v{{ source.current }}</small></span>
+        <span>{{ t('客户端更新', 'Client updates') }}
+          <small v-if="preferences">{{ t('当前版本', 'Installed') }} v{{ preferences.current }}</small>
+        </span>
       </h2>
       <Button variant="outline" @click="show('update')">
-        <Settings2 v-if="!source?.repository" />{{
-          source?.repository ? t('查看更新', 'View updates') : t('设置更新来源', 'Set update source')
-        }}
+        {{ t('检查更新', 'Check for updates') }}
       </Button>
     </div>
     <div class="manage-row">
@@ -258,38 +266,39 @@ async function submit() {
         </button>
       </header>
       <template v-if="task === 'update'">
-        <p v-if="source">Clash Bee v{{ source.current }} · {{ source.platform }} · {{ source.arch }}</p>
-        <label
-          >{{ t('GitHub 发布仓库', 'GitHub release repository') }}
-          <input
-            v-model="repository"
-            type="text"
-            autocomplete="off"
-            placeholder="owner/repo"
-            :disabled="pending || !source"
-            @input="invalidate"
-          />
-        </label>
-        <p>
-          {{
-            t(
-              '请仅使用可信仓库。手动检查正式版，在发布页下载安装包。内核随客户端更新。',
-              'Use a trusted repository only. Check stable releases manually and download the installer from its release page. The core is bundled.',
-            )
-          }}
-        </p>
-        <p v-if="!source">{{ t('无法读取本地配置') }}</p>
-        <p v-else-if="!repository.trim()">
-          {{ t('未设置来源时不会联网检查更新。', 'No checks are made without a source.') }}
-        </p>
+        <template v-if="preferences">
+          <div class="update-version">
+            <img src="/bee.svg" width="36" height="36" alt="" />
+            <div>
+              <strong>Clash Bee v{{ preferences.current }}</strong>
+              <p>{{ preferences.platform }} · {{ preferences.arch }}</p>
+            </div>
+          </div>
+          <div class="update-row">
+            <label for="auto-check">{{ t('自动检查更新', 'Automatically check for updates') }}</label>
+            <Switch id="auto-check" :model-value="preferences.automatic" :disabled="pending"
+              @update:model-value="saveUpdate({ automatic: $event })" />
+          </div>
+          <div class="update-row">
+            <label for="update-channel">{{ t('更新渠道', 'Update channel') }}</label>
+            <select id="update-channel" :value="preferences.channel" :disabled="pending" @change="selectChannel">
+              <option value="stable">{{ t('稳定版', 'Stable') }}</option>
+              <option value="preview">{{ t('预发行版', 'Pre-release') }}</option>
+            </select>
+          </div>
+          <p>{{ preferences.channel === 'preview'
+            ? t('接收稳定版和预发行版，预发行版可能不稳定。', 'Includes stable and pre-release builds. Pre-releases may be unstable.')
+            : t('仅接收稳定版。', 'Only stable releases are included.') }}</p>
+        </template>
+        <p v-else>{{ t('无法读取本地配置') }}</p>
         <div v-if="release" class="result">
           <strong
             >{{
               release.available
                 ? t('发现新版本', 'Update available')
-                : t('当前已是最新版本', 'Up to date')
+                : t('没有可用更新', 'No update available')
             }}
-            · {{ release.tag }}</strong
+            · {{ release.tag }} · {{ release.prerelease ? t('预发行版', 'Pre-release') : t('稳定版', 'Stable') }}</strong
           >
           <p v-if="release.available">
             {{
@@ -491,6 +500,26 @@ label {
   display: grid;
   gap: 7px;
 }
+.update-version, .update-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.update-version {
+  padding: 14px;
+  background: var(--subtle);
+  border-radius: 12px;
+}
+.update-version p { text-transform: capitalize; }
+.update-row { justify-content: space-between; min-height: 32px; }
+.update-row select {
+  min-width: 128px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--subtle);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
 input,
 .result,
 .picker {
@@ -501,6 +530,7 @@ input,
   background: var(--subtle);
   color: var(--ink);
 }
+select:focus-visible,
 input:focus-visible,
 .picker:focus-within {
   outline: 2px solid var(--brand);

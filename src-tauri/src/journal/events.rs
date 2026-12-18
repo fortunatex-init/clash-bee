@@ -15,7 +15,7 @@ impl Command {
             Self::History(_) => return None,
             Self::Config(request) => match request {
                 C::Load
-                | C::UpdateSource { .. }
+                | C::UpdateSettings { .. }
                 | C::CheckUpdate
                 | C::OpenRelease { .. }
                 | C::Preview { .. }

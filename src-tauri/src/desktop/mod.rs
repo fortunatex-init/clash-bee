@@ -86,6 +86,8 @@ pub(crate) struct View {
 
 /// 托盘事件在主线程执行，不申请配置锁；快捷键增删和系统自启动修改在后台串行提交。
 struct Desktop {
+    /// 未确认时窗口必须可见，关闭即退出，不能在托盘后台运行。
+    accepted: AtomicBool,
     tray: Option<tray::Tray>,
     close: AtomicBool,
     paused: AtomicBool,
@@ -137,11 +139,13 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         }
     }
     let from_autostart = std::env::args_os().skip(1).any(|arg| arg == AUTOSTART_ARG);
-    let start_hidden = prefs.start_hidden(from_autostart, tray.is_some());
+    let accepted = config::usage_notice(false).unwrap_or(false);
+    let start_hidden = accepted && prefs.start_hidden(from_autostart, tray.is_some());
     app.manage(Desktop {
+        accepted: AtomicBool::new(accepted),
         tray,
         close: AtomicBool::new(prefs.close_to_tray),
-        paused: AtomicBool::new(false),
+        paused: AtomicBool::new(!accepted),
         registered: Mutex::new(registered),
     });
     tray::listen(handle);
@@ -334,6 +338,28 @@ async fn access(app: AppHandle, change: Option<Change>) -> Result<View, String> 
     .map_err(|_| "read".to_owned())?
 }
 
+/// 客户端命令在确认前不可执行，避免未确认时恢复代理或发出网络请求。
+pub(crate) fn accepted(app: &AppHandle) -> bool {
+    app.state::<Desktop>().accepted.load(Ordering::Acquire)
+}
+
+/// 只允许本地主窗口查询和确认。关闭声明走窗口本身的退出流程。
+#[tauri::command]
+pub(crate) async fn desktop_notice(app: AppHandle, accept: bool) -> Result<bool, String> {
+    if !accept || accepted(&app) {
+        return Ok(accepted(&app));
+    }
+    let saved = tauri::async_runtime::spawn_blocking(|| config::usage_notice(true))
+        .await
+        .map_err(|_| "save".to_owned())??;
+    if saved {
+        let state = app.state::<Desktop>();
+        state.accepted.store(true, Ordering::Release);
+        state.paused.store(false, Ordering::Relaxed);
+    }
+    Ok(saved)
+}
+
 /// 查询桌面能力和生效状态。
 #[tauri::command]
 pub(crate) async fn desktop_preferences(app: AppHandle) -> Result<View, String> {
@@ -343,13 +369,18 @@ pub(crate) async fn desktop_preferences(app: AppHandle) -> Result<View, String> 
 /// 应用并保存单项桌面偏好。
 #[tauri::command]
 pub(crate) async fn desktop_update(app: AppHandle, change: Change) -> Result<View, String> {
+    if !accepted(&app) {
+        return Err("notReady".into());
+    }
     access(app, Some(change)).await
 }
 
 /// 托盘语言、连接提示及快捷键录制状态跟随主窗口。
 #[tauri::command]
 pub(crate) fn desktop_status(app: AppHandle, status: tray::Status) {
-    tray::sync(&app, status);
+    if accepted(&app) {
+        tray::sync(&app, status);
+    }
 }
 
 /// 只允许带登录项标记且托盘可用的静默启动隐藏主窗口，关闭到托盘开关不参与判断。

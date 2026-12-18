@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "clash-bee"
-version = "0.0.1"
+version = "0.0.1-rc.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
