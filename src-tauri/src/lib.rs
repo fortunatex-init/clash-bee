@@ -87,9 +87,6 @@ fn development_session() {
             .map_err(|_| "请求格式不正确".to_string())
             .and_then(|request| match request {
                 Command::History(req) => req.execute(true),
-                Command::Config(config::Request::OpenRelease { .. }) => {
-                    Err("请在浏览器打开发布页面".into())
-                }
                 Command::Config(config::Request::Backup { password }) => {
                     config::backup::export(password, true)
                 }
@@ -139,9 +136,11 @@ pub fn run_desktop(context: impl FnOnce() -> tauri::Context<tauri::Wry>) {
         return development_session();
     }
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(desktop::setup)
         .invoke_handler(tauri::generate_handler![
             client,
+            config::updates::install_update,
             desktop::desktop_notice,
             desktop::desktop_preferences,
             desktop::desktop_update,
@@ -151,17 +150,22 @@ pub fn run_desktop(context: impl FnOnce() -> tauri::Context<tauri::Wry>) {
         .expect("Clash Bee 窗口启动失败")
         .run(|_, event| {
             if let tauri::RunEvent::Exit = event {
-                if !FIRST_LOAD.load(Ordering::Relaxed) && config::remember_before_exit().is_err() {
-                    journal::client(
-                        "error",
-                        "无法保存退出时的连接状态",
-                        "Could not save connection state on exit",
-                    );
-                }
-                mihomo::shutdown();
-                journal::shutdown();
+                shutdown_desktop();
             }
         });
+}
+
+/// Windows 更新器不触发普通退出事件，启动安装前也必须先保存连接意愿并释放代理。
+fn shutdown_desktop() {
+    if !FIRST_LOAD.load(Ordering::Relaxed) && config::remember_before_exit().is_err() {
+        journal::client(
+            "error",
+            "无法保存退出时的连接状态",
+            "Could not save connection state on exit",
+        );
+    }
+    mihomo::shutdown();
+    journal::shutdown();
 }
 
 /// 旧开关不触发连接，恢复指令只在本次进程首次加载时产生，后续重载保持原状。

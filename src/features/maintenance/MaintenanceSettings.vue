@@ -8,7 +8,6 @@ import {
   RefreshCw,
   RotateCcw,
   X,
-  ExternalLink,
 } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
@@ -20,7 +19,7 @@ import { useTraffic } from '@/features/traffic/store'
 import { eventTime } from '@/features/logs/useLogHistory'
 import { t, count } from '@/lib/i18n'
 import { client } from '@/services/client'
-import { resetPrompt, openReleasePage, type Release } from './updates'
+import { resetPrompt, beginUpdate, updating, progressText, type Release } from './updates'
 import type { UpdateSettings } from '@/types/globalConfig'
 
 /** 确认只携带名称和本机文件指纹，订阅地址和配置不会回传前端。 */
@@ -54,17 +53,13 @@ const title = computed(
     })[task.value],
 )
 const replaced = computed(() => inspection.value?.profiles.filter((p) => p.replace).length ?? 0)
-const published = computed(() =>
-  release.value
-    ? 'https://github.com/' +
-      release.value.repository +
-      '/releases/tag/' +
-      encodeURIComponent(release.value.tag)
-    : '',
-)
+// 仅桌面端且确有本机安装包时，才把主操作切换为更新。
+const installable = computed(() => native && release.value?.available && !!release.value.asset)
 const primary = computed(() => {
   if (task.value === 'update') {
+    if (updating.value) return progressText.value
     if (!preferences.value) return t('重新加载', 'Reload')
+    if (installable.value) return t('立即更新', 'Update now')
     return t('检查更新', 'Check for updates')
   }
   if (task.value === 'backup') return t('导出备份', 'Export backup')
@@ -72,7 +67,7 @@ const primary = computed(() => {
 })
 const disabled = computed(() => {
   if (pending.value) return true
-  if (task.value === 'update') return false
+  if (task.value === 'update') return updating.value
   if (task.value === 'backup') return !password.value || !repeated.value
   return !input.value || !password.value || (!!inspection.value && (traffic.on || store.busy))
 })
@@ -145,23 +140,13 @@ function selectChannel(event: Event) {
 /** 手动检查不受启动开关限制。 */
 async function check() {
   if (!preferences.value) return readInfo()
+  if (installable.value && release.value) {
+    modal.value?.close()
+    return beginUpdate(release.value)
+  }
   resetPrompt()
   release.value = undefined
   release.value = await client<Release>({ action: 'checkUpdate' })
-}
-
-/** 桌面端只允许打开后端验证过的 GitHub 发布页，用户自行选择安装包。 */
-async function openRelease() {
-  const item = release.value
-  if (!item || pending.value) return
-  pending.value = true
-  try {
-    await openReleasePage(item)
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : t('本机操作失败')
-  } finally {
-    pending.value = false
-  }
 }
 
 /** 桌面端原生另存为，网页调试只接收已加密的字符串。 */
@@ -276,12 +261,12 @@ async function submit() {
           </div>
           <div class="update-row">
             <label for="auto-check">{{ t('自动检查更新', 'Automatically check for updates') }}</label>
-            <Switch id="auto-check" :model-value="preferences.automatic" :disabled="pending"
+            <Switch id="auto-check" :model-value="preferences.automatic" :disabled="pending || updating"
               @update:model-value="saveUpdate({ automatic: $event })" />
           </div>
           <div class="update-row">
             <label for="update-channel">{{ t('更新渠道', 'Update channel') }}</label>
-            <select id="update-channel" :value="preferences.channel" :disabled="pending" @change="selectChannel">
+            <select id="update-channel" :value="preferences.channel" :disabled="pending || updating" @change="selectChannel">
               <option value="stable">{{ t('正式版', 'Stable') }}</option>
               <option value="preview">{{ t('预发行版', 'Pre-release') }}</option>
             </select>
@@ -301,20 +286,10 @@ async function submit() {
             · {{ release.tag }} · {{ release.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}</strong
           >
           <p v-if="release.available">
-            {{
-              release.asset ??
-              t(
-                '未匹配到此设备的安装包，请在发布页核对。',
-                'No matching installer found. Check the release page.',
-              )
-            }}
+            {{ !native ? t('请通过 Clash Bee 桌面端打开')
+              : installable ? t('更新完成后将自动重启 Clash Bee。', 'Clash Bee will restart after the update.')
+              : t('此版本暂无适用于当前设备的更新包。', 'No update package is available for this device.') }}
           </p>
-          <button v-if="native" type="button" class="link" :disabled="pending" @click="openRelease">
-            {{ t('前往发布页下载', 'Open release page') }}<ExternalLink :size="14" />
-          </button>
-          <a v-else class="link" :href="published" target="_blank" rel="noopener noreferrer"
-            >{{ t('前往发布页下载', 'Open release page') }}<ExternalLink :size="14"
-          /></a>
         </div>
       </template>
       <template v-else>
@@ -405,7 +380,6 @@ async function submit() {
 header,
 footer,
 .picker,
-.link,
 h2,
 li {
   display: flex;
@@ -477,8 +451,7 @@ form {
   gap: 16px;
   font-size: 14px;
 }
-header svg,
-.link {
+header svg {
   color: var(--brand);
 }
 header h2 {

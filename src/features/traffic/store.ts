@@ -42,6 +42,8 @@ interface Live {
   stats?: {
     up: number
     down: number
+    /** 后台按采样周期生成，独立于页面生命周期和轮询频率。 */
+    samples: { up: number; down: number }[]
     failed: boolean
     /** 本机自然日内的用量，独立于订阅服务商的配额和统计页选中的日期。 */
     today: { up: number; down: number }

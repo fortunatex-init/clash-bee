@@ -98,14 +98,11 @@ impl Recorder {
                 storage::add_sample(&tx, hour, h).map_err(|_| STORAGE)?;
             }
             tx.commit().map_err(|_| STORAGE)?;
-            archive.speed = if clear {
-                (0, 0)
+            if clear {
+                archive.samples.clear();
             } else {
-                (
-                    (h.up as f64 / elapsed) as u64,
-                    (h.down as f64 / elapsed) as u64,
-                )
-            };
+                archive.record_speed(h.up, h.down, elapsed);
+            }
             archive.failed = false;
             self.baseline = batch.next;
             self.active = next;

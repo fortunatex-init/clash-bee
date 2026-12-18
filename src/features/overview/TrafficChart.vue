@@ -1,24 +1,15 @@
 <script setup lang="ts">
 import { count, t } from '@/lib/i18n'
 import { bytes, useTraffic } from '@/features/traffic/store'
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { ArrowDown, ArrowUp, Activity, Cable, ChevronRight } from '@lucide/vue'
 const traffic = useTraffic()
-const samples = ref<{ up: number; down: number }[]>([])
+// 从后台读取完整窗口，切换页面、托盘恢复和重复刷新都不再重建采样。
+const samples = computed(() => (traffic.on ? traffic.live?.stats?.samples ?? [] : []))
 // 断开后仍可查看今日用量。未连接或连接数未知时只保留入口，避免把 0 显示成一次失败的统计。
 const today = computed(() => traffic.live?.stats?.today)
 const connections = computed(() =>
   !traffic.on || traffic.failure ? null : traffic.live?.connectionCount,
-)
-/** 仅用真实的实时速率绘制曲线，不把今日累计量混入采样。 */
-watch(
-  () => traffic.live,
-  (live) => {
-    if (!traffic.on) samples.value = []
-    else if (live?.stats && !live.stats.failed)
-      samples.value = [...samples.value.slice(-39), { up: live.stats.up, down: live.stats.down }]
-  },
-  { immediate: true },
 )
 const peak = computed(() => Math.max(1, ...samples.value.flatMap((s) => [s.up, s.down])))
 /** 曲线穿过真实采样点，控制点与相邻端点等高，避免平滑时产生虚假峰值。 */

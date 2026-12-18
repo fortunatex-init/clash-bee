@@ -370,3 +370,20 @@ fn chatgpt_and_wecom_share_ranks_with_their_tools() {
         3
     );
 }
+
+/// 即使前端没有轮询也能取到完整窗口，真实零速率保留，旧实例的点不会写入数据库。
+#[test]
+fn recent_speeds_are_bounded_and_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut archive = Archive::load(dir.path()).unwrap();
+    for i in 1..=42 {
+        archive.record_speed(i * 2, i * 6, 2.0);
+    }
+    archive.record_speed(0, 0, 1.0);
+    let points = json!(archive.samples);
+    assert_eq!(points.as_array().unwrap().len(), 40);
+    assert_eq!(points[0], json!({"up":4,"down":12}));
+    assert_eq!(points[38], json!({"up":42,"down":126}));
+    assert_eq!(points[39], json!({"up":0,"down":0}));
+    assert!(Archive::load(dir.path()).unwrap().samples.is_empty());
+}

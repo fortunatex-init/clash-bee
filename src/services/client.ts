@@ -1,6 +1,6 @@
 import { clientError, t, type Language } from '@/lib/i18n'
 import { askForService, serviceInfo, type ServiceAction, type ServiceInfo } from './tun'
-import { invoke, isTauri } from '@tauri-apps/api/core'
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import type { Subscription, FieldId, SettingValue, NodeSort, DelaySettings } from '@/types/subscription'
 import type { BooleanPreference, GlobalPreferences, LogPageSize, UpdateSettings } from '@/types/globalConfig'
 
@@ -62,7 +62,6 @@ type Request =
   | { action: 'load' }
   | { action: 'updateSettings'; automatic?: boolean; channel?: UpdateSettings['channel'] }
   | { action: 'checkUpdate' }
-  | { action: 'openRelease'; tag: string }
   | { action: 'backup'; password: string }
   | { action: 'restore'; content: string; password: string; confirmation?: string }
   | { action: 'preview'; id: string; validate: boolean; reveal: boolean }
@@ -173,5 +172,16 @@ export async function client<T = void>(request: Request): Promise<T> {
       throw e
     if (!(await ensureTunService())) throw new Error(t('已取消开启 TUN'))
     return enqueue<T>(request)
+  }
+}
+
+/** 安装命令仅接收用户确认的版本和本次进度通道。地址、签名和目标平台由原生端校验。 */
+export async function installUpdate(tag: string, report: (progress: number) => void) {
+  const progress = new Channel<number>()
+  progress.onmessage = report
+  try {
+    await invoke('install_update', { tag, progress })
+  } catch (reason) {
+    throw new Error(typeof reason === 'string' ? clientError(reason) : t('本机操作失败'))
   }
 }

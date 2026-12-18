@@ -47,7 +47,7 @@ Clash Bee 将 Mihomo 作为独立进程运行。[构建脚本](src-tauri/build.r
 
 | 许可 | 直接依赖 |
 | --- | --- |
-| MIT 或 Apache-2.0 | [tauri](https://crates.io/crates/tauri/2.13.1)、tauri-build、tauri-plugin-autostart、tauri-plugin-global-shortcut、tauri-plugin-opener |
+| MIT 或 Apache-2.0 | [tauri](https://crates.io/crates/tauri/2.13.1)、tauri-build、tauri-plugin-autostart、tauri-plugin-global-shortcut、tauri-plugin-updater |
 | MIT 或 Apache-2.0 | base64、chrono、core-foundation、dirs、flate2、libc、percent-encoding、png、regex、reqwest、semver、serde、serde_json、sha2、tempfile、toml、uuid、windows、windows-sys、zeroize |
 | MIT | gtk、objc2、objc2-foundation、plist、rfd、[rusqlite](https://crates.io/crates/rusqlite/0.37.0)、serde_yaml_ng、tokio、zip |
 | Zlib 或 Apache-2.0 或 MIT | objc2-app-kit |

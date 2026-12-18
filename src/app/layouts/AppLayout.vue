@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
-import { computed, ref } from 'vue'
-import { updatePrompt, resetPrompt, openReleasePage } from '@/features/maintenance/updates'
+import { computed } from 'vue'
+import { updatePrompt, resetPrompt, beginUpdate, updating, progress, progressText, updateError } from '@/features/maintenance/updates'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import CoreManager from '@/features/core/CoreManager.vue'
 import { Check, Download, X, Moon, PanelLeftClose, PanelLeftOpen, Sun } from '@lucide/vue'
@@ -11,24 +11,7 @@ import { desktop } from '@/features/desktop/desktop'
 import { version as clientVersion } from '../../../package.json'
 import WindowControls from './WindowControls.vue'
 
-const { notice, notify } = useNotice()
-const opening = ref(false)
-
-/** 提示只在窗口里显示，不打断静默启动。点击后由原生端再次核对仓库。 */
-async function download() {
-  const item = updatePrompt.value
-  if (!item || opening.value) return
-  opening.value = true
-  try {
-    await openReleasePage(item)
-    resetPrompt()
-  } catch {
-    notify(t('无法打开发布页面'))
-  } finally {
-    opening.value = false
-  }
-}
-
+const { notice } = useNotice()
 const store = useSubscriptionStore()
 const compact = computed(() => store.config.get('sidebarCollapsed'))
 const dark = computed(() => store.config.get('dark'))
@@ -108,12 +91,18 @@ const dark = computed(() => store.config.get('dark'))
       <Download :size="18" />
       <div>
         <b>{{ t('发现新版本', 'Update available') }} · {{ updatePrompt.tag }}</b>
-        <small>{{ updatePrompt.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}</small>
+        <template v-if="updating">
+          <small>{{ progressText }}</small>
+          <progress :value="progress ? Math.min(100, progress) : undefined" max="100" :aria-label="progressText" />
+        </template>
+        <small v-else-if="updateError" class="update-error">{{ updateError }}</small>
+        <small v-else>{{ updatePrompt.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}
+          · {{ t('安装后自动重启', 'Restarts after installation') }}</small>
       </div>
-      <button type="button" class="download" :disabled="opening" @click="download">
-        {{ t('前往下载', 'Download') }}
+      <button v-if="!updating" type="button" class="download" @click="beginUpdate(updatePrompt)">
+        {{ updateError ? t('重试', 'Retry') : t('立即更新', 'Update now') }}
       </button>
-      <button type="button" :aria-label="t('关闭', 'Close')" @click="resetPrompt">
+      <button v-if="!updating" type="button" :aria-label="t('关闭', 'Close')" @click="resetPrompt">
         <X :size="16" />
       </button>
     </aside>
@@ -140,7 +129,11 @@ const dark = computed(() => store.config.get('dark'))
   box-shadow: 0 8px 32px #102e601f;
   font-size: 13px;
 }
-.update-prompt > svg, .download { color: var(--brand); }
+.update-prompt > svg { color: var(--brand); }
+.update-prompt > div { max-width: 325px; }
+.update-prompt .update-error { color: #dc455b; }
+.update-prompt progress { display: block; width: 235px; height: 6px; margin-top: 6px; accent-color: var(--brand); }
+.download { background: var(--brand); color: white; font-weight: 600; border-radius: 9px; padding: 8px 12px; }
 .update-prompt b { display: block; max-width: 34vw; overflow-wrap: anywhere; }
 .update-prompt small { font-size: 12px; color: var(--quiet); }
 </style>

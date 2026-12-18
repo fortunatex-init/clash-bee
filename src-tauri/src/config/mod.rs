@@ -4,7 +4,7 @@ mod collections;
 pub(crate) mod delay;
 pub(crate) mod enhancements;
 mod preview;
-mod updates;
+pub(crate) mod updates;
 use crate::subscriptions::{self, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -195,9 +195,6 @@ pub enum Request {
         channel: Option<updates::Channel>,
     },
     CheckUpdate,
-    OpenRelease {
-        tag: String,
-    },
     /// 备份只接受密码，文件位置由桌面系统对话框决定。
     Backup {
         password: String,
@@ -692,7 +689,6 @@ pub fn execute(request: Request) -> Result<Value> {
             return updates::settings(automatic, channel);
         }
         Request::CheckUpdate => return updates::check(),
-        Request::OpenRelease { tag } => return updates::open(tag),
         Request::Preview {
             id,
             validate,
@@ -847,7 +843,6 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
     match request {
         Request::UpdateSettings { .. }
         | Request::CheckUpdate
-        | Request::OpenRelease { .. }
         | Request::Preview { .. }
         | Request::Backup { .. }
         | Request::Restore { .. } => unreachable!("独立命令已分发"),

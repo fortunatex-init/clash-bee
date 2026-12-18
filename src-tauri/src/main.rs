@@ -23,6 +23,7 @@ fn desktop_permissions_are_local_to_main() {
     let acl = context.runtime_authority_mut();
     for command in [
         "client",
+        "install_update",
         "desktop_notice",
         "desktop_preferences",
         "desktop_update",

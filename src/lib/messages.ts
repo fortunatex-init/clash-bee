@@ -12,7 +12,11 @@ export const english: Readonly<Record<string, string>> = {
     'Update check failed. Check your network or try again later.',
   '仓库不存在或未公开': 'Repository unavailable or private.',
   'GitHub 暂时限制了请求，请稍后重试': 'GitHub rate limit reached. Try again later.',
-  无法打开发布页面: 'Could not open the release page.',
+  '可用版本已变化，请重新检查更新': 'The available release changed. Check for updates again.',
+  '更新包签名或版本校验失败，已停止安装': 'Invalid signature or version. Installation stopped.',
+  '更新下载失败，请检查网络后重试': 'Download failed. Check your connection and retry.',
+  '无法安装更新，请检查安装目录权限和磁盘空间': 'Update failed. Check folder permissions and free space.',
+  正在更新客户端: 'An update is already in progress.',
   无法生成配置预览: 'Could not generate the configuration preview.',
   无法执行内核校验: 'Could not run core validation.',
   代理组包含当前客户端无法解析的筛选表达式:

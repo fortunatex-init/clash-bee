@@ -120,11 +120,12 @@ jobs:
           if (Test-Path -LiteralPath 'src-tauri/service/release.key') {
             Remove-Item -LiteralPath 'src-tauri/service/release.key' -Force
           }
-      - name: Verify native payload and stage only the installer
+      - name: Verify native payload and stage release packages
         shell: bash
         run: |
           set -euo pipefail
           git diff --exit-code -- pnpm-lock.yaml src-tauri/Cargo.lock
+          mkdir -p "$GITHUB_WORKSPACE/out"
           cd src-tauri/target/release
           case "$PLATFORM" in
             windows-x64)
@@ -151,6 +152,8 @@ jobs:
                 test -x "$app/MacOS/$f"
                 lipo "$app/MacOS/$f" -verify_arch arm64
               done
+              # 更新器要求归档首层是完整的 .app，复用已校验的镜像内容。
+              COPYFILE_DISABLE=1 tar -czf "$GITHUB_WORKSPACE/out/Clash-Bee-${TAG#v}-$PLATFORM.app.tar.gz" -C "$mount_dir" "Clash Bee.app"
               ;;
             linux-x64)
               test "$(uname -m)" = x86_64
@@ -163,7 +166,6 @@ jobs:
           files=(bundle/"$BUNDLE"/*."$EXT")
           test "${#files[@]}" -eq 1
           test -s "${files[0]}"
-          mkdir -p "$GITHUB_WORKSPACE/out"
           cp "${files[0]}" "$GITHUB_WORKSPACE/out/Clash-Bee-${TAG#v}-$PLATFORM.$EXT"
       - uses: actions/upload-artifact@v7
         with:
@@ -209,6 +211,19 @@ jobs:
           pattern: installer-*
           path: out
           merge-multiple: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # 独立的更新密钥仅传入签名步骤，不交给三端构建或发布命令。
+      - name: Sign and verify all update packages
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.CLASH_BEE_UPDATER_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: node .github/scripts/sign_updates.mjs
       - name: Publish the tagged release
         working-directory: out
         env:
@@ -228,7 +243,7 @@ jobs:
           fi
           version="${TAG#v}"
           prefix="Clash-Bee-$version"
-          files=("$prefix-windows-x64.exe" "$prefix-macos-arm64.dmg" "$prefix-linux-x64.AppImage")
+          files=("$prefix-windows-x64.exe" "$prefix-macos-arm64.dmg" "$prefix-linux-x64.AppImage" "$prefix-macos-arm64.app.tar.gz" latest.json)
           for f in "${files[@]}"; do test -s "$f"; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
 

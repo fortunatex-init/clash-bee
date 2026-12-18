@@ -1,7 +1,8 @@
-//! 启动和手动检查共用发布渠道，仅打开受校验的 GitHub 发布页，不执行下载文件。
+//! 启动和手动检查共用发布渠道，仅安装指定仓库中版本和签名均匹配的更新。
 use super::*;
 use semver::Version;
 use std::{io::Read, time::Duration};
+use tauri_plugin_updater::UpdaterExt;
 
 const INVALID: &str = "未找到有效的客户端版本";
 const NETWORK: &str = "无法检查客户端更新，请检查网络或稍后重试";
@@ -40,25 +41,15 @@ fn parse_tag(tag: &str) -> Result<Version> {
     Version::parse(tag.strip_prefix('v').unwrap_or(tag)).map_err(|_| INVALID.into())
 }
 
-/// 只识别与当前系统和 CPU 匹配的安装包，其余格式可在版本页手动选择。
-fn matches_package(name: &str, os: &str, arch: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let ext = match os {
-        "windows" => name.ends_with(".exe") || name.ends_with(".msi"),
-        "macos" => name.ends_with(".dmg") || name.ends_with(".app.tar.gz"),
-        "linux" => name.ends_with(".appimage") || name.ends_with(".deb") || name.ends_with(".rpm"),
-        _ => false,
+/// 文件名与发布流程保持一致。macOS 更新使用应用归档，不能直接安装 DMG。
+fn package(tag: &str, os: &str, arch: &str) -> Option<String> {
+    let suffix = match (os, arch) {
+        ("windows", "x86_64") => "windows-x64.exe",
+        ("macos", "aarch64") => "macos-arm64.app.tar.gz",
+        ("linux", "x86_64") => "linux-x64.AppImage",
+        _ => return None,
     };
-    let n = name.replace("x86_64", "amd64");
-    ext && n
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|part| match arch {
-            "x86_64" => matches!(part, "amd64" | "x64") || (os == "macos" && part == "universal"),
-            "aarch64" => {
-                matches!(part, "arm64" | "aarch64") || (os == "macos" && part == "universal")
-            }
-            _ => false,
-        })
+    Some(format!("Clash-Bee-{}-{suffix}", tag.strip_prefix('v')?))
 }
 
 /// 同时识别 GitHub 的预发行标记和 SemVer 后缀，跳过草稿及无效标签。
@@ -84,14 +75,17 @@ fn describe(data: &Value, channel: Channel) -> Result<Value> {
             Channel::Preview => INVALID,
         })?;
     let now = Version::parse(CURRENT).map_err(|_| INVALID)?;
-    let asset = data["assets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| a["name"].as_str())
-        .find(|name| matches_package(name, std::env::consts::OS, std::env::consts::ARCH));
+    let has_file = |name: &str| {
+        data["assets"].as_array().is_some_and(|files| {
+            files
+                .iter()
+                .any(|a| a["name"] == name && a["state"] == "uploaded")
+        })
+    };
+    let asset = package(tag, std::env::consts::OS, std::env::consts::ARCH)
+        .filter(|name| has_file(name) && has_file("latest.json"));
     Ok(
-        json!({"repository":OFFICIAL,"tag":tag,"prerelease":preview,"available":next.cmp_precedence(&now).is_gt(),"asset":asset}),
+        json!({"tag":tag,"prerelease":preview,"available":next.cmp_precedence(&now).is_gt(),"asset":asset}),
     )
 }
 
@@ -134,12 +128,100 @@ fn fetch(request: reqwest::blocking::RequestBuilder, channel: Channel) -> Result
     )
 }
 
-/// 打开入口只接受版本标签。下载目标始终由原生端固定，不能被旧配置或响应覆盖。
-pub(super) fn open(tag: String) -> Result<Value> {
-    parse_tag(&tag)?;
-    let url = format!("https://github.com/{OFFICIAL}/releases/tag/{tag}");
-    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| "无法打开发布页面")?;
-    Ok(Value::Null)
+const CHANGED: &str = "可用版本已变化，请重新检查更新";
+const VERIFY: &str = "更新包签名或版本校验失败，已停止安装";
+const DOWNLOAD: &str = "更新下载失败，请检查网络后重试";
+const INSTALL: &str = "无法安装更新，请检查安装目录权限和磁盘空间";
+
+/// 校验点击时的版本仍属于当前渠道，不信任前端提供的版本、路径或重新发布的旧包。
+fn target(view: &Value, tag: &str) -> Result<String> {
+    if view["tag"] != tag || view["available"] != true {
+        return Err(CHANGED.into());
+    }
+    let asset = view["asset"].as_str().ok_or(CHANGED)?;
+    Ok(format!(
+        "https://github.com/{OFFICIAL}/releases/download/{tag}/{asset}"
+    ))
+}
+
+/// 仅本地主窗口可调用，启动检查本身不会下载或执行安装包。每次只允许一次安装。
+#[tauri::command]
+pub(crate) async fn install_update(
+    app: tauri::AppHandle,
+    tag: String,
+    progress: tauri::ipc::Channel<u8>,
+) -> Result<()> {
+    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = INSTALLING.try_lock().map_err(|_| "正在更新客户端")?;
+    if !crate::desktop::accepted(&app) {
+        return Err("请先确认使用声明".into());
+    }
+    let view = tauri::async_runtime::spawn_blocking(check)
+        .await
+        .map_err(|_| NETWORK)??;
+    let expected = target(&view, &tag)?;
+    let endpoint = format!("https://github.com/{OFFICIAL}/releases/download/{tag}/latest.json");
+    let handle = app.clone();
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![endpoint.parse().map_err(|_| INVALID)?])
+        .map_err(|_| INVALID)?
+        .timeout(Duration::from_secs(30))
+        .configure_client(|builder| {
+            builder
+                .https_only(true)
+                .read_timeout(Duration::from_secs(45))
+        })
+        .on_before_exit(move || {
+            crate::shutdown_desktop();
+            handle.cleanup_before_exit();
+        })
+        .build()
+        .map_err(|_| INSTALL)?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|_| DOWNLOAD)?
+        .ok_or(CHANGED)?;
+    if update.download_url.as_str() != expected || format!("v{}", update.version) != tag {
+        return Err(VERIFY.into());
+    }
+
+    // 每个百分比最多通知一次。100 表示已下载，签名验证完成后才允许进入安装阶段。
+    let mut received = 0u64;
+    let mut last = 0;
+    let bytes = update
+        .download(
+            |size, total| {
+                received += size as u64;
+                if let Some(total) = total.filter(|n| *n > 0) {
+                    let percent = (received.saturating_mul(100) / total).min(99) as u8;
+                    if percent > last {
+                        last = percent;
+                        let _ = progress.send(percent);
+                    }
+                }
+            },
+            || {
+                let _ = progress.send(100);
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            tauri_plugin_updater::Error::Reqwest(_) | tauri_plugin_updater::Error::Network(_) => {
+                DOWNLOAD
+            }
+            _ => VERIFY,
+        })?;
+    let _ = progress.send(101);
+    tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+        .await
+        .map_err(|_| INSTALL)?
+        .map_err(|_| INSTALL)?;
+    // Windows 由 NSIS 重新启动，其他平台通过正常退出事件保存用户状态。
+    #[cfg(not(windows))]
+    app.request_restart();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -197,7 +279,7 @@ mod tests {
         let view = describe(&json!([data]), Channel::Stable).unwrap();
         assert_eq!(view["available"], true);
         assert!(view.get("html_url").is_none());
-        assert_eq!(view["repository"], OFFICIAL);
+        assert!(view["asset"].is_null());
         data["tag_name"] = json!(CURRENT);
         assert_eq!(
             describe(&json!([data]), Channel::Preview).unwrap()["available"],
@@ -250,21 +332,36 @@ mod tests {
         }
     }
 
-    /// 跨端匹配覆盖三种安装包与不同架构，拒绝签名文件和其他系统的安装包。
+    /// 只有同一发布下同时包含更新清单和当前平台文件，才可启动更新。
     #[test]
     fn selects_desktop_packages() {
-        for (os, arch, asset) in [
-            ("windows", "x86_64", "Clash Bee_1.2.3_x64-setup.exe"),
-            ("windows", "aarch64", "Clash Bee_1.2.3_arm64.msi"),
-            ("macos", "aarch64", "Clash Bee_1.2.3_aarch64.dmg"),
-            ("macos", "x86_64", "Clash Bee_1.2.3_universal.dmg"),
-            ("linux", "aarch64", "clash-bee_1.2.3_arm64.deb"),
-            ("linux", "x86_64", "clash-bee_1.2.3_x86_64.AppImage"),
+        let tag = "v99.0.0-rc.3";
+        for (os, arch, suffix) in [
+            ("windows", "x86_64", "windows-x64.exe"),
+            ("macos", "aarch64", "macos-arm64.app.tar.gz"),
+            ("linux", "x86_64", "linux-x64.AppImage"),
         ] {
-            assert!(matches_package(asset, os, arch));
-            assert!(!matches_package(&format!("{asset}.sig"), os, arch));
+            assert_eq!(
+                package(tag, os, arch).unwrap(),
+                format!("Clash-Bee-99.0.0-rc.3-{suffix}")
+            );
         }
-        assert!(!matches_package("Clash.Bee_arm64.dmg", "macos", "x86_64"));
-        assert!(!matches_package("Clash.Bee_x64.exe", "linux", "x86_64"));
+        assert!(package(tag, "macos", "x86_64").is_none());
+        let Some(file) = package(tag, std::env::consts::OS, std::env::consts::ARCH) else {
+            return;
+        };
+        let mut data = json!([{"tag_name":tag,"draft":false,"prerelease":true,"assets":[
+            {"name":file,"state":"uploaded","browser_download_url":"https://example.org"},
+            {"name":"latest.json","state":"new"}
+        ]}]);
+        assert!(target(&describe(&data, Channel::Preview).unwrap(), tag).is_err());
+        data[0]["assets"][1]["state"] = json!("uploaded");
+        let view = describe(&data, Channel::Preview).unwrap();
+        assert_eq!(
+            target(&view, tag).unwrap(),
+            format!("https://github.com/{OFFICIAL}/releases/download/{tag}/{file}")
+        );
+        assert!(target(&view, "v0.0.0").is_err());
+        assert!(target(&json!({"tag":tag,"asset":file,"available":false}), tag).is_err());
     }
 }

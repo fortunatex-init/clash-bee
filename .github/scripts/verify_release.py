@@ -15,7 +15,7 @@ def api(path, *args):
 
 
 def verify(tag):
-    """标签、发布渠道、源码提交和四个文件的摘要必须全部与构建结果一致。"""
+    """标签、发布渠道、源码提交和全部文件的摘要必须全部与构建结果一致。"""
     release = api(f"releases/tags/{tag}")
     if (release["draft"] or release["tag_name"] != tag
             or release["prerelease"] != ("-rc." in tag)
@@ -24,15 +24,15 @@ def verify(tag):
 
     assets = {asset["name"]: asset for asset in release["assets"]}
     names = [f"Clash-Bee-{tag[1:]}-{suffix}" for suffix in (
-        "windows-x64.exe", "macos-arm64.dmg", "linux-x64.AppImage"
+        "windows-x64.exe", "macos-arm64.dmg", "linux-x64.AppImage", "macos-arm64.app.tar.gz"
     )]
-    for name in [*names, "SHA256SUMS.txt"]:
+    for name in [*names, "latest.json", "SHA256SUMS.txt"]:
         asset = assets[name]
         with Path(name).open("rb") as file:
             digest = hashlib.file_digest(file, "sha256").hexdigest()
         if asset["state"] != "uploaded" or asset["digest"] != f"sha256:{digest}":
             raise SystemExit(f"Unverified release asset: {name}")
-    print(f"Verified all four files for {tag}")
+    print(f"Verified all release files for {tag}")
 
 
 def retire_candidates(tag):

@@ -17,7 +17,6 @@ impl Command {
                 C::Load
                 | C::UpdateSettings { .. }
                 | C::CheckUpdate
-                | C::OpenRelease { .. }
                 | C::Preview { .. }
                 | C::ShareLink { .. }
                 | C::ReadYaml { .. }

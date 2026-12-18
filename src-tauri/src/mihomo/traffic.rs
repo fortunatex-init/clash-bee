@@ -7,7 +7,7 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -122,7 +122,7 @@ struct Baseline {
 }
 
 /// 每个方向独立计量，避免上传增量挤占下载额度。
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Serialize)]
 struct Bytes {
     up: u64,
     down: u64,
@@ -256,7 +256,8 @@ impl Baseline {
 struct Archive {
     local: PathBuf,
     db: rusqlite::Connection,
-    speed: (u64, u64),
+    /// 当前转发实例最近的真实速率，页面轮询只读，断开后不从小时数据补点。
+    samples: VecDeque<Bytes>,
     failed: bool,
     cutoff: Option<u64>,
 }
@@ -273,10 +274,21 @@ impl Archive {
         Ok(Self {
             local: local.to_owned(),
             db: storage::open(local)?,
-            speed: (0, 0),
+            samples: VecDeque::new(),
             failed: false,
             cutoff: None,
         })
+    }
+
+    /// 只在采样事务成功后追加，避免切换页面或强制轮询造成重复采样。
+    fn record_speed(&mut self, up: u64, down: u64, elapsed: f64) {
+        if self.samples.len() == 40 {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(Bytes {
+            up: (up as f64 / elapsed) as u64,
+            down: (down as f64 / elapsed) as u64,
+        });
     }
 
     /// 只在小时或配置改变时执行，排行通过外键随小时汇总一同删除。
@@ -330,7 +342,9 @@ pub fn view(local: &Path, start: Option<u64>, end: Option<u64>) -> Result<Value>
             crate::config::traffic_retention_hours(),
         )?;
         let (up, down) = a.today(now).map_err(|_| "无法读取流量统计")?;
-        let mut result = json!({"up":a.speed.0,"down":a.speed.1,"failed":a.failed,"today":{"up":up,"down":down}});
+        let speed = a.samples.back().copied().unwrap_or_default();
+        let mut result = json!({"up":speed.up,"down":speed.down,"samples":a.samples,
+            "failed":a.failed,"today":{"up":up,"down":down}});
         if let (Some(start), Some(end)) = (start, end)
             && start < end
         {
@@ -351,7 +365,7 @@ pub fn clear(local: &Path) -> Result<()> {
     access(local, |a| {
         a.db.execute("DELETE FROM traffic_hours", [])
             .map_err(|_| "无法保存流量统计")?;
-        a.speed = (0, 0);
+        a.samples.clear();
         a.failed = false;
         Ok(())
     })
@@ -460,7 +474,7 @@ impl Monitor {
                 }
                 if done || result.is_err() {
                     let _ = access(&local, |a| {
-                        a.speed = (0, 0);
+                        a.samples.clear();
                         a.failed = !done || (snap.is_some() && result.is_err());
                         Ok(())
                     });

@@ -22,3 +22,8 @@ commands.allow = ["desktop_status"]
 identifier = "allow-desktop-notice"
 description = "允许主窗口查询与确认本机使用声明。"
 commands.allow = ["desktop_notice"]
+
+[[permission]]
+identifier = "allow-install-update"
+description = "仅安装经客户端重新核对渠道、版本和签名的官方更新。"
+commands.allow = ["install_update"]
