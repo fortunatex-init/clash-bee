@@ -101,6 +101,8 @@ export const english: Readonly<Record<string, string>> = {
     'Sniffing is inactive. Check sniffer.sniff in the subscription.',
   代理内核已退出: 'The proxy process has exited.',
   请先导入订阅: 'Import a profile first.',
+  隔离测试仅允许回环地址: 'Isolated tests only support loopback addresses.',
+  无法创建检测请求: 'Could not start the service check.',
   内核未启动: 'The core is not running.',
   '无法连接本机内核，请重启内核': 'Could not connect to the local core. Restart the core.',
   'Mihomo 无法加载本批节点配置': 'Mihomo could not load the nodes in this batch.',

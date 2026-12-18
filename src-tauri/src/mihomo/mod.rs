@@ -25,6 +25,12 @@ const CONTROL_TIMEOUT_MS: u64 = 7000;
 pub enum Operation {
     #[serde(rename = "coreApi")]
     Api { call: proxy::api::Call },
+    /// 固定站点的网页响应测量仅使用当前转发实例。
+    #[serde(rename = "checkService")]
+    CheckService {
+        instance: Uuid,
+        site: proxy::service_check::Site,
+    },
     #[serde(rename = "serviceStatus")]
     ServiceStatus,
     #[serde(rename = "serviceInstall")]

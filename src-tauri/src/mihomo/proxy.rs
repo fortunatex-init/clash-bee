@@ -3,6 +3,7 @@ pub(crate) mod api;
 mod bindings;
 pub(crate) mod nodes;
 pub(crate) mod preview;
+pub(crate) mod service_check;
 use bindings::Bindings;
 #[cfg(windows)]
 pub(crate) mod service_session;

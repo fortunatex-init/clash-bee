@@ -761,6 +761,7 @@ pub fn core(operation: crate::mihomo::Operation) -> Result<Value> {
                 _ => proxy::tools::request(call),
             }
         }
+        Operation::CheckService { instance, site } => proxy::service_check::run(instance, site),
         Operation::ServiceStatus => {
             #[cfg(windows)]
             {

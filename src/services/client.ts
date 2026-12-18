@@ -80,6 +80,7 @@ type Request =
   | { action: 'connection'; enabled: boolean }
   | { action: 'traffic'; start?: number; end?: number }
   | { action: 'clearTraffic' }
+  | { action: 'checkService'; site: string; instance: string }
   | { action: 'runtimeNodes'; id: string; revision?: string }
   | { action: 'delay'; id: string; names: string[]; group?: string }
   | ImportRequest
@@ -119,6 +120,7 @@ function enqueue<T>(request: Request): Promise<T> {
     request.action === 'checkUpdate' ||
     request.action === 'backup' ||
     request.action === 'delay' ||
+    request.action === 'checkService' ||
     request.action === 'runtimeNodes' ||
     request.action === 'traffic' ||
     request.action === 'appIcons' ||

@@ -9,6 +9,7 @@ import { useSubscriptionStore } from '@/features/subscriptions/store'
 import FlowArt from './FlowArt.vue'
 import TrafficChart from './TrafficChart.vue'
 import QuickSettings from './QuickSettings.vue'
+import ServiceChecks from './ServiceChecks.vue'
 
 const store = useSubscriptionStore()
 const traffic = useTraffic()
@@ -49,6 +50,7 @@ const summary = computed(() => {
 })
 </script>
 <template>
+  <ServiceChecks />
   <section class="hero" :class="{ offline: !traffic.on }">
     <FlowArt />
     <div class="hero-copy">
