@@ -1,39 +1,73 @@
 <p align="center">
-  <img src="public/bee.svg" width="72" alt="Clash Bee">
+  <img src="public/bee.svg" width="64" alt="">
 </p>
 
 <h1 align="center">Clash Bee</h1>
 
-<p align="center">基于 Mihomo 的桌面代理客户端 · Windows / macOS / Linux</p>
+<p align="center">
+  基于 Mihomo 的桌面代理客户端，实时查看每个应用通过哪个节点访问了哪些网站。
+</p>
 
 <p align="center">
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/latest"><img src="https://img.shields.io/github/v/release/fortunatex-init/clash-bee?color=245BFF" alt="最新正式版"></a>
+  <a href="https://github.com/fortunatex-init/clash-bee/releases"><img src="https://img.shields.io/github/downloads/fortunatex-init/clash-bee/total?color=008875" alt="发布附件下载量"></a>
+  <a href="https://github.com/fortunatex-init/clash-bee/actions/workflows/desktop-checks.yml"><img src="https://github.com/fortunatex-init/clash-bee/actions/workflows/desktop-checks.yml/badge.svg?branch=master" alt="三端构建与测试"></a>
+</p>
+
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
   <a href="docs/desktop-acceptance.md#从源码运行">从源码运行</a>
 </p>
 
-用 Clash Bee 管理订阅、测试节点延迟，或在流向图中查看每个应用通过哪个出口访问了哪些目标。
+<p align="center">
+  <strong>下载 v0.0.1</strong> &nbsp;
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.1/Clash-Bee-0.0.1-windows-x64.exe">Windows x64</a> ·
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.1/Clash-Bee-0.0.1-macos-arm64.dmg">macOS (Apple Silicon)</a> ·
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.1/Clash-Bee-0.0.1-linux-x64.AppImage">Linux x64</a>
+</p>
 
-![Clash Bee 运行概览，使用演示数据展示实时流量、代理设置和订阅用量](docs/images/overview.png)
+![实时流向图展示应用、路由出口和目标域名。悬停查看 Steam 进程，再切换下载和上传视图。](docs/images/flow.gif)
+
+在 **连接管理 → 流向** 中，悬停查看同一应用下的进程，点击应用可持续高亮它的连接。切到「历史」还能回看已结束的连接。
+
+_动图和截图均使用演示数据。_
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/fortunatex-init/clash-bee/releases) 下载适合你设备的安装包。当前为 **0.0.1 正式版**，请自备订阅链接或 YAML 配置文件。
+请自备订阅链接或 YAML 配置文件。Clash Bee 不提供代理服务。
 
-1. 在「订阅管理」中导入链接、二维码或本地配置文件。
-2. 在「代理节点」中展开策略组，测速并选择节点。
-3. 在「运行概览」中点击电源按钮。要让支持系统代理的应用使用所选节点，再打开「系统代理」。
+1. 打开 **订阅管理**，通过链接、二维码或本地文件导入配置。
+2. 在 **代理节点** 中展开策略组，点击测速按钮，对比延迟后选择节点。
+3. 在 **运行概览** 点击电源按钮。要让遵循系统代理设置的应用使用当前配置，再打开 **系统代理**。
 
-客户端版本显示在左上角。在「应用设置 → 客户端更新」中可以关闭自动检查、手动检查更新或切换正式版与预发行版。发现新版本后，点击「立即更新」即可下载、验证签名并安装，完成后会自动重启。rc.1 和 rc.2 用户需先手动安装一次新版本。
+macOS 安装包未经公证。Linux 用户需先为 AppImage 添加执行权限。可在[发布页](https://github.com/fortunatex-init/clash-bee/releases/latest)查看安装说明和 SHA-256 校验值。
 
-关闭窗口后，Clash Bee 默认在托盘继续运行。要完全退出，请在托盘菜单中选择「退出 Clash Bee」。
+![在一个策略组中批量测试 16 个节点，再从东京 01 切换到香港 01。](docs/images/nodes.gif)
 
-在「运行概览」右上角点击「服务检测」，可按当前分流规则测试 18 项服务的连通性和响应时间。只有点击检测才会访问相应网站，结果不代表地区或播放权限。
+## 查看连接状态和用量
 
-## 查看流量
+首页显示实时速率、今日用量和订阅配额。点击右上角的主题按钮即可切换外观。
 
-- **连接管理**　切换到「流向」，查看实时或历史连接。悬停在应用名称上可查看相关进程。
-- **流量统计**　按日、周、月查看用量，找出流量最多的应用、域名和节点。
+| 浅色模式 | 深色模式 |
+| :---: | :---: |
+| ![浅色运行概览](docs/images/overview.png) | ![深色运行概览](docs/images/overview-dark.png) |
+
+在 **流量统计** 中按日、周、月查看用量，区分代理和直连流量，找出用量最多的应用、域名和节点。
+
+![按小时查看用量和应用、域名、节点排行。](docs/images/traffic.png)
+
+## 检测常用服务
+
+连接后打开 **运行概览 → 服务检测**，可单独检测或一次检查 18 项服务。只有点击检测才会按当前分流规则发送请求。结果显示收到首次响应的耗时，无法判断地区、账号或播放权限。
+
+![18 项服务的连通性和响应时间逐项显示。](docs/images/services.gif)
+
+## 更新与退出
+
+- **应用设置 → 客户端更新** 可切换正式版和预发行版、手动检查更新或关闭自动检查。点击「立即更新」后，客户端会下载更新、校验签名、安装并重启。rc.1 和 rc.2 用户需先手动安装一次新版本。
+- 关闭窗口后，Clash Bee 默认在托盘继续运行。要完全退出，请在托盘菜单中选择 **退出 Clash Bee**。
 
 ## 许可
 
