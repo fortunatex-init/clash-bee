@@ -39,6 +39,9 @@ export interface LogFilter {
 }
 
 type Request =
+  | { action: 'simulationApps' }
+  | { action: 'ruleConflicts' | 'ruleStats'; id: string }
+  | { action: 'simulateRule'; id: string; process?: string; target?: string }
   | {
       action: 'connectionHistory'
       filter: {
@@ -127,6 +130,7 @@ function enqueue<T>(request: Request): Promise<T> {
     request.action === 'appIcons' ||
     request.action === 'logHistory' ||
     request.action === 'connectionHistory' ||
+    request.action === 'simulationApps' ||
     request.action === 'exportLogs' ||
     (request.action === 'coreApi' &&
       ['logs', 'traffic', 'memory', 'connections'].includes(request.call.op))

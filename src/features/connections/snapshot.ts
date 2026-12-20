@@ -32,6 +32,8 @@ export interface Connection {
   chains?: string[]
   rule?: string
   rulePayload?: string
+  /** 由连接所属内核的规则索引核实。没有证据时不使用当前订阅猜测。 */
+  ruleHit?: { position: number; local: boolean }
 }
 export interface Snapshot {
   connections: Connection[] | null
@@ -196,7 +198,7 @@ export function connectionLabel(row: Row) {
     .join(' · ')
 }
 
-/** 仅展开时拼装明细。内核按出口到入口返回链路，界面按实际转发方向阅读。 */
+/** 仅展开时拼装明细。命中规则和代理链由分流说明统一展示。 */
 export function details(row: Row) {
   const c = row.item
   const m = c.metadata
@@ -213,8 +215,6 @@ export function details(row: Row) {
     [t('嗅探域名', 'Sniffed host'), m.sniffHost],
     [t('解析模式', 'DNS mode'), m.dnsMode],
     [t('进程', 'Process'), m.processPath || m.process],
-    [t('命中规则', 'Matched rule'), [c.rule, c.rulePayload].filter(Boolean).join(' · ')],
-    [t('代理链', 'Proxy chain'), c.chains?.slice().reverse().join(' → ')],
     [t('连接 ID', 'Connection ID'), c.id],
   ].filter((entry): entry is [string, string] => !!entry[1])
 }

@@ -43,6 +43,8 @@ fn port(value: &Value) -> String {
 #[derive(Default)]
 pub(super) struct Recorder {
     baseline: Baseline,
+    /// 与当前内核共享不可变索引，历史记录永远使用采集时的规则。
+    hits: std::sync::Arc<super::Index>,
     /// 仅跟踪上一轮仍存活的连接。空闲时合并对最后观测时间的写入。
     active: HashMap<String, Saved>,
     last_seen: i64,
@@ -58,6 +60,14 @@ struct Saved {
 }
 
 impl Recorder {
+    /// 仅在新实例激活时更换索引，不跨内核重用旧连接的命中。
+    pub(super) fn new(hits: std::sync::Arc<super::Index>) -> Self {
+        Self {
+            hits,
+            ..Self::default()
+        }
+    }
+
     /// 单次采样只算一次增量，两个页面要么同时更新，要么都保持上次的状态。
     pub(super) fn sample(
         &mut self,
@@ -173,6 +183,9 @@ impl Recorder {
                 ip=coalesce(nullif(excluded.ip,''),connections.ip),
                 chains=excluded.chains,node=excluded.node,route=excluded.route RETURNING seq",
             )?;
+        let mut save_hit = tx.prepare_cached(
+            "INSERT OR IGNORE INTO connection_rule_hits(seq,position,local,profile,fingerprint) VALUES(?,?,?,?,?)",
+        )?;
         for row in rows.iter().filter(|r| !r.id.is_empty()) {
             if next.contains_key(&row.id) {
                 continue;
@@ -231,6 +244,19 @@ impl Recorder {
                 ],
                 |r| r.get(0),
             )?;
+            // 仅首次观测核对完整条件。原始进程路径不会随定位信息写入数据库。
+            if !self.active.contains_key(&row.id)
+                && let Some(policy) = row.chains.last()
+                && let Some(hit) = self.hits.lookup(&row.rule, &row.rule_payload, policy)
+            {
+                save_hit.execute(params![
+                    seq,
+                    hit.position,
+                    hit.local,
+                    self.hits.profile.as_bytes().as_slice(),
+                    hit.fingerprint.as_slice()
+                ])?;
+            }
             slice.execute(params![seq, hour, now, amount.down, amount.up])?;
             next.insert(
                 row.id.clone(),
@@ -304,19 +330,114 @@ pub(crate) struct Filter {
     aliases: Vec<String>,
 }
 
-/// 缩短窗口立即影响查询，数据库清理失败也不会展示过期数据。
-pub(crate) fn query(local: &Path, filter: Filter, cutoff: i64) -> Result<Value> {
-    let failed = FAILED.load(Ordering::Relaxed);
+/// 只读查询不创建数据库，便携版首次打开规则页也可直接手动输入。
+fn open_reader(local: &Path) -> Result<Option<Connection>> {
     if !local.join(FILE).try_exists().map_err(|_| STORAGE)? {
-        return Ok(
-            json!({"rows":[],"total":0,"download":0,"upload":0,"targets":0,"snapshot":0,"failed":failed}),
-        );
+        return Ok(None);
     }
     let db =
         Connection::open_with_flags(local.join(FILE), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|_| STORAGE)?;
     db.busy_timeout(Duration::from_secs(2))
         .map_err(|_| STORAGE)?;
+    Ok(Some(db))
+}
+
+/// 按历史保留期对连接去重，跨小时仅累加窗口内的上下行增量。无法唯一匹配的行返回空值。
+pub(crate) fn rule_stats(
+    local: &Path,
+    profile: uuid::Uuid,
+    data: &Value,
+    sources: &[usize],
+    hours: i64,
+) -> Result<Value> {
+    let index = super::Index::new(profile, data, sources);
+    let since = cutoff(chrono::Utc::now().timestamp_millis(), hours) / 1000;
+    let rows = rule_totals(
+        local,
+        &index,
+        data["rules"].as_array().map_or(0, Vec::len),
+        since,
+    )?;
+    Ok(json!({"days":hours/24,"rows":rows}))
+}
+
+/// 只用规则摘要关联历史，旧版本没有归属的连接不参与。未建立历史库时明确返回零。
+fn rule_totals(
+    local: &Path,
+    index: &super::Index,
+    count: usize,
+    since: i64,
+) -> Result<Vec<Option<(u64, u64)>>> {
+    let mut totals = vec![None; count];
+    let mut positions = HashMap::new();
+    for hit in index.unique() {
+        totals[hit.position - 1] = Some((0, 0));
+        positions.insert(hit.fingerprint, hit.position - 1);
+    }
+    let Some(db) = open_reader(local)? else {
+        return Ok(totals);
+    };
+    if !db
+        .table_exists(None, "connection_rule_hits")
+        .map_err(|_| STORAGE)?
+    {
+        return Ok(totals);
+    }
+    let mut stmt = db
+        .prepare(
+            "SELECT r.fingerprint,count(DISTINCT r.seq),sum(h.upload+h.download)
+         FROM connection_rule_hits r JOIN connection_hours h ON h.seq=r.seq
+         WHERE r.profile=?1 AND h.hour>=?2 GROUP BY r.fingerprint",
+        )
+        .map_err(|_| STORAGE)?;
+    let rows = stmt
+        .query_map(params![index.profile.as_bytes().as_slice(), since], |row| {
+            Ok((row.get::<_, [u8; 32]>(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(|_| STORAGE)?;
+    for row in rows {
+        let (key, hits, bytes) = row.map_err(|_| STORAGE)?;
+        if let Some(&i) = positions.get(&key) {
+            totals[i] = Some((hits, bytes));
+        }
+    }
+    Ok(totals)
+}
+
+/// 连接按毫秒、排行按整点秒独立筛选。只投影应用字段，跨小时和跨来源的重复记录合并。
+pub(crate) fn simulation_apps(local: &Path, seen_ms: i64, hour_s: i64) -> Result<Value> {
+    let Some(db) = open_reader(local)? else {
+        return Ok(json!([]));
+    };
+    let mut statement = db.prepare(
+        "SELECT app_id, process, product, max(at) AS recent FROM (
+            SELECT app_id, process, product, seen AS at FROM connections WHERE seen >= ?1
+            UNION ALL
+            SELECT key, process, name, hour * 1000 FROM traffic_ranks WHERE kind='app' AND hour >= ?2
+        ) WHERE process <> '' GROUP BY app_id, process, product ORDER BY recent DESC, process"
+    ).map_err(|_| STORAGE)?;
+    let rows = statement
+        .query_map(params![seen_ms, hour_s], |row| {
+            Ok(
+                json!({"appId":row.get::<_, String>(0)?, "process":row.get::<_, String>(1)?,
+            "product":row.get::<_, String>(2)?}),
+            )
+        })
+        .map_err(|_| STORAGE)?;
+    Ok(Value::Array(
+        rows.collect::<rusqlite::Result<_>>().map_err(|_| STORAGE)?,
+    ))
+}
+
+/// 缩短窗口立即影响查询，数据库清理失败也不会展示过期数据。
+pub(crate) fn query(local: &Path, filter: Filter, cutoff: i64) -> Result<Value> {
+    let failed = FAILED.load(Ordering::Relaxed);
+    let Some(db) = open_reader(local)? else {
+        return Ok(
+            json!({"rows":[],"total":0,"download":0,"upload":0,"targets":0,"snapshot":0,"failed":failed}),
+        );
+    };
     scan(&db, filter, cutoff, failed).map_err(|_| STORAGE.into())
 }
 
@@ -390,6 +511,8 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         };
     let offset = (i64::from(f.page.saturating_sub(1)) * PAGE).min((total - 1).max(0) / PAGE * PAGE);
     // 仅插入固定 SQL 片段和已约束的数值。列表分页，图表读取全部命中路径。
+    // 首次升级后可能尚未开始采样。旧库只读查询不创建表，也不以当前订阅回填历史。
+    let has_hits = !f.flow && tx.table_exists(None, "connection_rule_hits")?;
     let sql = if f.flow && f.routing {
         format!(
             "SELECT process,product,'',node,sum(received),sum(sent),count(*),app_id{predicate}
@@ -401,8 +524,15 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
             GROUP BY process,product,host,node,app_id"
         )
     } else {
-        format!("SELECT process,product,host,node,received,sent,1,id,started,observed,ip,port,source,source_port,network,chains,rule,payload,app_id
+        format!("SELECT process,product,host,node,received,sent,1,id,started,observed,ip,port,source,source_port,network,chains,rule,payload,app_id,seq
          {predicate} ORDER BY started DESC,seq DESC LIMIT {PAGE} OFFSET {offset}")
+    };
+    // 在分页后关联，汇总与流向查询不付出连接规则表的额外成本。
+    let sql = if has_hits {
+        format!("SELECT page.*,hit.position,hit.local FROM ({sql}) AS page
+            LEFT JOIN connection_rule_hits AS hit ON hit.seq=page.seq ORDER BY page.started DESC,page.seq DESC")
+    } else {
+        sql
     };
     let mut statement = tx.prepare(&sql)?;
     let mut cursor = statement.query(args)?;
@@ -427,6 +557,9 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
             item["chains"] = serde_json::from_str(&text(15)?).unwrap_or_else(|_| json!([]));
             item["rule"] = json!(text(16)?);
             item["rulePayload"] = json!(text(17)?);
+            if has_hits && let Some(position) = row.get::<_, Option<i64>>(20)? {
+                item["ruleHit"] = json!({"position":position,"local":row.get::<_,bool>(21)?});
+            }
         }
         rows.push(item);
     }

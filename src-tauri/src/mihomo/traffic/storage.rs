@@ -28,6 +28,11 @@ fn schema(db: &Connection) -> rusqlite::Result<()> {
           download INTEGER NOT NULL, upload INTEGER NOT NULL, app_id TEXT NOT NULL DEFAULT '');
         CREATE INDEX IF NOT EXISTS history_seen ON connections(seen);
         CREATE INDEX IF NOT EXISTS history_started ON connections(started DESC,seq DESC);
+        CREATE TABLE IF NOT EXISTS connection_rule_hits(
+            seq INTEGER PRIMARY KEY REFERENCES connections(seq) ON DELETE CASCADE,
+            position INTEGER NOT NULL, local INTEGER NOT NULL,
+            profile BLOB NOT NULL, fingerprint BLOB NOT NULL);
+        CREATE INDEX IF NOT EXISTS rule_scope ON connection_rule_hits(profile,fingerprint);
         CREATE TABLE IF NOT EXISTS connection_hours(
             seq INTEGER NOT NULL REFERENCES connections(seq) ON DELETE CASCADE,
             hour INTEGER NOT NULL, seen INTEGER NOT NULL, download INTEGER NOT NULL, upload INTEGER NOT NULL,

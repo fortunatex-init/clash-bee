@@ -95,6 +95,8 @@ pub(crate) enum Request {
     ConnectionHistory {
         filter: history::Filter,
     },
+    /// 规则模拟器只需应用归属和进程名，不读取访问目标。
+    SimulationApps,
     LogHistory {
         filter: Filter,
         before: Option<i64>,
@@ -454,6 +456,16 @@ impl Request {
         match self {
             Self::AppIcons { ids, known } => {
                 crate::mihomo::traffic::icons::query(db.path.parent().ok_or(STORAGE)?, ids, known)
+            }
+            Self::SimulationApps => {
+                let hours = crate::config::history_hours(&db.settings)?.0;
+                let traffic = crate::config::traffic_retention_hours() as i64;
+                let now_ms = now() / 1000;
+                history::simulation_apps(
+                    db.path.parent().ok_or(STORAGE)?,
+                    history::cutoff(now_ms, hours),
+                    history::cutoff(now_ms, traffic) / 1000,
+                )
             }
             Self::ConnectionHistory { filter } => {
                 let hours = crate::config::history_hours(&db.settings)?.0;

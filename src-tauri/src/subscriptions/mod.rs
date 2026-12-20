@@ -267,7 +267,7 @@ pub(crate) fn rule_target<'a>(kind: &str, rest: &'a str) -> Option<(&'a str, &'a
 }
 
 /// 规则分页只展示条件和目标，附加参数及原始订阅保持不变。
-fn rule(raw: &str) -> Value {
+pub(crate) fn rule(raw: &str) -> Value {
     let (kind, rest) = raw.split_once(',').unwrap_or((raw, ""));
     let (pattern, policy) =
         rule_target(&kind.trim().to_ascii_uppercase(), rest).unwrap_or(("其余流量", rest));

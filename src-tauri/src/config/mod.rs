@@ -1,9 +1,11 @@
 //! 用户设置与订阅文件分开存储。所有路径由应用目录和 UUID 生成，不接收前端路径。
 pub(crate) mod backup;
 mod collections;
+mod conflicts;
 pub(crate) mod delay;
 pub(crate) mod enhancements;
 mod preview;
+mod simulation;
 pub(crate) mod updates;
 use crate::subscriptions::{self, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -190,6 +192,22 @@ struct Entry {
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Request {
     Load,
+    /// 仅检查已合并的主规则，不保存增强或触发内核重载。
+    RuleConflicts {
+        id: Uuid,
+    },
+    /// 按订阅与规则身份查询保留期内可明确归属的历史连接。
+    RuleStats {
+        id: Uuid,
+    },
+    /// 仅比较用户给出的文本，不启动内核、不访问应用路径。
+    SimulateRule {
+        id: Uuid,
+        #[serde(default)]
+        process: String,
+        #[serde(default)]
+        target: String,
+    },
     UpdateSettings {
         automatic: Option<bool>,
         channel: Option<updates::Channel>,
@@ -548,6 +566,13 @@ fn document_json(raw: &[u8]) -> Result<Value> {
     serde_json::to_value(subscriptions::document(raw)?).map_err(|_| "无法加载代理配置".into())
 }
 
+/// 规则表、模拟、冲突检查和命中统计共用合并顺序与本地来源下标。
+fn merged_rules(raw: &[u8], selection: &Value) -> Result<(Value, Vec<usize>)> {
+    let mut data = document_json(raw)?;
+    let local = collections::apply(&mut data, &selection["collections"])?;
+    Ok((data, local))
+}
+
 /// 节点详情和高级字段可能含认证信息，常规订阅快照只返回显示和选择所需的内容。
 fn summary(selection: &Value) -> Value {
     if selection.is_null() {
@@ -561,11 +586,7 @@ fn profile_view(entry: &Entry, raw: &[u8], selection: &Value) -> Result<Value> {
     let mut view = if selection["collections"].is_null() {
         subscriptions::parse(raw)?
     } else {
-        let mut data = document_json(raw)?;
-        let mut local = Vec::new();
-        collections::apply_with_rule_sources(&mut data, &selection["collections"], |index| {
-            local.push(index)
-        })?;
+        let (data, local) = merged_rules(raw, selection)?;
         let mut projected = subscriptions::parse_edited(data)?;
         for index in local {
             projected["rules"][index]["local"] = Value::Bool(true);
@@ -898,6 +919,33 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                 revision,
                 change,
             );
+        }
+        Request::SimulateRule { id, .. }
+        | Request::RuleConflicts { id }
+        | Request::RuleStats { id } => {
+            known(id)?;
+            let raw = fs::read(storage.profile(id)).map_err(|_| "无法读取订阅文件")?;
+            let selection: Value = read(&storage.selection(id))?;
+            let (data, local) = merged_rules(&raw, &selection)?;
+            return match request {
+                Request::SimulateRule {
+                    process, target, ..
+                } => Ok(simulation::simulate(
+                    &data["rules"],
+                    &local,
+                    &process,
+                    &target,
+                )),
+                Request::RuleConflicts { .. } => Ok(conflicts::check(&data["rules"], &local)),
+                Request::RuleStats { .. } => crate::mihomo::traffic::history::rule_stats(
+                    &storage.local,
+                    id,
+                    &data,
+                    &local,
+                    settings.connection_retention_days.hours() as i64,
+                ),
+                _ => unreachable!(),
+            };
         }
         Request::Language { language } => {
             storage.set_setting(&mut settings, GlobalChange::Language(language))?;
@@ -1696,6 +1744,20 @@ mod tests {
         assert_eq!(projected[1]["local"], true);
         assert!(projected[2].get("local").is_none());
         assert_eq!(saved["view"]["rules"][2]["policy"], "node");
+        // 测试使用叠加后的顺序。只给目标时不把应用规则当成必填条件。
+        let process = run(json!({"action":"simulateRule","id":id,"process":"web.exe"})).unwrap();
+        assert_eq!(process["position"], 2);
+        assert_eq!(process["local"], true);
+        let host = run(json!({"action":"simulateRule","id":id,"target":"private.test"})).unwrap();
+        assert_eq!(host["position"], 3);
+        assert_eq!(host["local"], false);
+        assert!(!host.to_string().contains("cloud-secret"));
+        let report = run(json!({"action":"ruleConflicts","id":id})).unwrap();
+        assert_eq!(report["total"], 5);
+        assert_eq!(report["issues"], json!([]));
+        let stats = run(json!({"action":"ruleStats","id":id})).unwrap();
+        assert_eq!(stats["days"], 30);
+        assert_eq!(stats["rows"][0], json!([0, 0]));
         assert_eq!(run(load.clone()).unwrap()["view"], saved["view"]);
         let editor = run(json!({"action":"enhancement","area":"collections","id":id})).unwrap();
         assert_eq!(

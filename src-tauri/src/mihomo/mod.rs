@@ -1,6 +1,7 @@
 //! 管理客户端随包提供的正式版内核。控制器仅监听本机，测速按批次提交代理定义。
 pub(crate) mod applications;
 pub mod proxy;
+mod rule_hits;
 pub(crate) mod storage;
 pub mod traffic;
 use reqwest::blocking::Client;

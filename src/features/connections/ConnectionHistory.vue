@@ -23,6 +23,7 @@ import { details, duration, endpoint, route as classify, type Connection, type R
 import ListPager from '@/components/ListPager.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ConnectionFlow from './ConnectionFlow.vue'
+import RuleExplanation from './RuleExplanation.vue'
 import type { AppRoute } from '@/services/enhancements'
 import type { Direction } from './flow'
 
@@ -373,6 +374,7 @@ onScopeDispose(() => {
               </tr>
               <tr v-if="expanded === row.item.id">
                 <td class="detail" colspan="6">
+                  <RuleExplanation :item="row.item" history />
                   <dl>
                     <div v-for="[label, text] in details(row)" :key="label">
                       <dt>{{ label }}</dt>

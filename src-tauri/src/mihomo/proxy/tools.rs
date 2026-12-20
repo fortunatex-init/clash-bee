@@ -20,7 +20,7 @@ pub(crate) fn request(call: api::Call) -> Result<Value> {
     let config = call.op == "configs";
     // 归属解析只在交互用户的客户端运行，服务端不访问应用文件。
     let connections = call.op == "connections" && call.args.get("instance").is_some();
-    let (identity, debug, run) = {
+    let (identity, debug, hits, run) = {
         let mut state = STATE.lock().map_err(|_| "内核管理暂时不可用")?;
         check(&mut state);
         let a = state.active.as_ref().ok_or("内核未启动")?;
@@ -37,7 +37,7 @@ pub(crate) fn request(call: api::Call) -> Result<Value> {
                 Box::new(move || ch.call(&Request::Api { call }))
             }
         };
-        (a.identity, a.plan.debug, run)
+        (a.identity, a.plan.debug, a.plan.hits.clone(), run)
     };
     let mut result = run()?;
     if STATE
@@ -54,6 +54,7 @@ pub(crate) fn request(call: api::Call) -> Result<Value> {
     }
     if connections {
         crate::mihomo::applications::attach(&mut result);
+        hits.annotate(&mut result);
     }
     Ok(result)
 }
@@ -125,6 +126,7 @@ fn patched(old: &Plan, changes: &Value) -> Result<Plan> {
     }
     let mut plan = build_plan(old.id, data, json!({"choices":old.choices}), &old.local)?;
     plan.system_proxy = old.system_proxy;
+    plan.hits = old.hits.clone();
     plan.debug = old.debug;
     Ok(plan)
 }
@@ -167,6 +169,34 @@ mod tests {
             assert!(verify_instance(&call, id).is_ok());
             assert!(verify_instance(&call, uuid::Uuid::new_v4()).is_err());
         }
+    }
+
+    #[test]
+    fn routing_origin_survives_temporary_changes() {
+        let old = plan(
+            uuid::Uuid::nil(),
+            b"mixed-port: 8031\nrules: ['DOMAIN-SUFFIX,example.test,DIRECT']",
+            json!({"collections":{"rules":{
+              "added":{"l:1":"PROCESS-NAME,wx.exe,DIRECT"},
+              "positions":[{"id":"l:1","before":"first"}]
+            }}}),
+            Path::new("."),
+        )
+        .unwrap();
+        let updated = patched(&old, &json!({"ipv6":false})).unwrap();
+        let mut snapshot = json!({"connections":[
+            {"rule":"ProcessName","rulePayload":"wx.exe","chains":["DIRECT"]},
+            {"rule":"DomainSuffix","rulePayload":"example.test","chains":["DIRECT"]}
+        ]});
+        updated.hits.annotate(&mut snapshot);
+        assert_eq!(
+            snapshot["connections"][0]["ruleHit"],
+            json!({"local":true,"position":1})
+        );
+        assert_eq!(
+            snapshot["connections"][1]["ruleHit"],
+            json!({"local":false,"position":2})
+        );
     }
 
     #[test]

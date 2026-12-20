@@ -30,6 +30,7 @@ import { useConnections } from './useConnections'
 import ListPager from '@/components/ListPager.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ConnectionFlow from './ConnectionFlow.vue'
+import RuleExplanation from './RuleExplanation.vue'
 import ConnectionHistory from './ConnectionHistory.vue'
 import RetentionDialog from '@/components/RetentionDialog.vue'
 import type { Direction } from './flow'
@@ -450,6 +451,7 @@ function reset() {
               </tr>
               <tr v-if="expanded === row.item.id">
                 <td colspan="7" class="detail">
+                  <RuleExplanation :item="row.item" />
                   <dl>
                     <div v-for="[label, text] in details(row)" :key="label">
                       <dt>{{ label }}</dt>

@@ -37,6 +37,24 @@ fn sample(n: usize, download: u64) -> Snapshot {
     snapshot
 }
 
+/// 两种保留期独立生效，候选列表只包含应用字段，不携带目标和私有路径。
+#[test]
+fn simulation_uses_distinct_retained_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    assert_eq!(simulation_apps(local, 0, 0).unwrap(), json!([]));
+    assert!(!local.join(FILE).exists());
+    Recorder::default().record(local, &sample(2, 10), 100);
+    let history = simulation_apps(local, 100, 1).unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["process"], "Weixin.exe");
+    assert_eq!(history[0].as_object().unwrap().len(), 3);
+    assert!(!history.to_string().contains("private"));
+    let ranks = simulation_apps(local, 101, 0).unwrap();
+    assert_eq!(ranks[0]["process"], "Weixin.exe");
+    assert_eq!(simulation_apps(local, 101, 1).unwrap(), json!([]));
+}
+
 /// 同一个 ID 重复出现不累加累计值。停止采样并重开后仍可按原条件查到。
 #[test]
 fn persists_latest_observation_and_redacts_paths() {
@@ -77,6 +95,79 @@ fn persists_latest_observation_and_redacts_paths() {
     assert_eq!(query(local, Filter::default(), 0).unwrap()["total"], 1);
     prune(local, 201).unwrap();
     assert_eq!(query(local, Filter::default(), 0).unwrap()["total"], 0);
+}
+
+/// 保留建立连接时的来源和序号，隐去路径；过期后随连接删除，旧库仍能直接读取。
+#[test]
+fn rule_hits_follow_history_without_retaining_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let index = super::super::Index::new(
+        uuid::Uuid::nil(),
+        &json!({"rules":["DOMAIN,a,DIRECT",r"PROCESS-PATH,C:\private\Weixin.exe,policy"]}),
+        &[1],
+    );
+    let mut recorder = Recorder::new(index.into());
+    recorder.record(local, &sample(1, 10), 100);
+    drop(recorder);
+    let result = query(local, Filter::default(), 0).unwrap();
+    assert_eq!(
+        result["rows"][0]["ruleHit"],
+        json!({"position":2,"local":true})
+    );
+    assert!(!result.to_string().contains("private"));
+    prune(local, 101).unwrap();
+    let db = Connection::open(local.join(FILE)).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM connection_rule_hits", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    Recorder::default().record(local, &sample(1, 9), 200);
+    db.execute_batch("DROP TABLE connection_rule_hits").unwrap();
+    let old = query(local, Filter::default(), 0).unwrap();
+    assert_eq!(old["total"], 1);
+    assert!(old["rows"][0].get("ruleHit").is_none());
+}
+
+/// 同一连接跨小时仍只命中一次，顺序调整保留用量，切换订阅或修改策略不能串账。
+#[test]
+fn rule_totals_follow_identity_and_hour_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let id = uuid::Uuid::nil();
+    let path = r"PROCESS-PATH,C:\private\Weixin.exe,policy";
+    let make = |id, rules| super::super::Index::new(id, &json!({"rules":rules}), &[]);
+    let original = make(id, json!([path]));
+    assert_eq!(rule_totals(local, &original, 1, 0).unwrap(), [Some((0, 0))]);
+    let mut recorder = Recorder::new(original.into());
+    recorder.record(local, &sample(2, 10), 100);
+    recorder.record(local, &sample(2, 10), 200);
+    recorder.record(local, &sample(2, 25), 3_600_100);
+    let moved = make(id, json!(["DOMAIN,test,DIRECT", path]));
+    assert_eq!(
+        rule_totals(local, &moved, 2, 0).unwrap(),
+        [Some((0, 0)), Some((2, 64))]
+    );
+    assert_eq!(
+        rule_totals(local, &moved, 2, 3600).unwrap()[1],
+        Some((2, 30))
+    );
+    assert_eq!(
+        rule_totals(local, &moved, 2, 7200).unwrap()[1],
+        Some((0, 0))
+    );
+    for other in [
+        make(uuid::Uuid::new_v4(), json!([path])),
+        make(id, json!([path.replace("policy", "DIRECT")])),
+    ] {
+        assert_eq!(rule_totals(local, &other, 1, 0).unwrap(), [Some((0, 0))]);
+    }
+    assert_eq!(
+        rule_totals(local, &make(id, json!([path, path])), 2, 0).unwrap(),
+        [None, None]
+    );
 }
 
 /// 空闲连接不每秒写库，消失和停机均回填最后一次确实看到该连接的时间。

@@ -25,6 +25,8 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, PartialEq)]
 pub struct Plan {
     id: uuid::Uuid,
+    /// 仅客户端持有与本次内核对应的规则索引，不写入服务请求。
+    hits: std::sync::Arc<super::rule_hits::Index>,
     data: Value,
     /// 候选阶段移除、实际启用时才允许使用的端口及 LAN 设置。
     bindings: Bindings,
@@ -41,12 +43,17 @@ pub struct Plan {
 
 /// 订阅是唯一基底。逐项检查用户是否保存过该字段，显式的 false 和 0 也有意义。
 fn merge(raw: &[u8], selection: &Value) -> Result<Value> {
+    merge_with_sources(raw, selection).map(|(data, _)| data)
+}
+
+/// 规则来源与生效配置必须来自同一次合并，不在采样时重新读取磁盘。
+fn merge_with_sources(raw: &[u8], selection: &Value) -> Result<(Value, Vec<usize>)> {
     let mut data = serde_json::to_value(crate::subscriptions::document(raw)?)
         .map_err(|_| "无法加载代理配置")?;
     if !data.is_object() {
         return Err("无法加载代理配置".into());
     }
-    crate::config::enhancements::apply(&mut data, selection)?;
+    let local_rules = crate::config::enhancements::apply(&mut data, selection)?;
     let overrides = &selection["local"];
     if let Some(mode) = overrides.get("mode") {
         data["mode"] = json!(match mode.as_str() {
@@ -69,7 +76,7 @@ fn merge(raw: &[u8], selection: &Value) -> Result<Value> {
             data["tun"][key] = value.clone();
         }
     }
-    Ok(data)
+    Ok((data, local_rules))
 }
 
 /// 隔离候选进程。客户端独占控制器，订阅不能改写系统时间。额外监听推迟到激活阶段。
@@ -115,7 +122,10 @@ fn isolate(data: &mut Value) -> Result<()> {
 
 /// 三种端口独立跟随订阅。仅将端口从校验阶段移到最后一次 PATCH，避免验证过程中开启监听。
 pub fn plan(id: uuid::Uuid, raw: &[u8], selection: Value, local: &Path) -> Result<Plan> {
-    build_plan(id, merge(raw, &selection)?, selection, local)
+    let (data, local_rules) = merge_with_sources(raw, &selection)?;
+    let mut plan = build_plan(id, data, selection, local)?;
+    plan.hits = super::rule_hits::Index::new(id, &plan.data, &local_rules).into();
+    Ok(plan)
 }
 
 /// 两侧都独立校验端口与控制面，服务不直接信任客户端的转发方案。
@@ -171,6 +181,7 @@ fn build_plan(id: uuid::Uuid, mut data: Value, selection: Value, local: &Path) -
     }
     Ok(Plan {
         id,
+        hits: Default::default(),
         bindings,
         data,
         ports,
@@ -435,6 +446,7 @@ fn start(plan: Plan, mut core: Engine) -> Result<Active> {
             activate_local(&plan, rt)?;
             traffic::Monitor::start(
                 plan.local.clone(),
+                plan.hits.clone(),
                 rt.client.clone(),
                 rt.base.clone(),
                 rt.secret.clone(),
@@ -443,7 +455,7 @@ fn start(plan: Plan, mut core: Engine) -> Result<Active> {
         #[cfg(windows)]
         Engine::Service(ch) => {
             ch.call(&Request::Activate)?;
-            traffic::Monitor::remote(plan.local.clone(), ch.clone())
+            traffic::Monitor::remote(plan.local.clone(), plan.hits.clone(), ch.clone())
         }
     };
     let logs = match &core {

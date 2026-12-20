@@ -373,7 +373,7 @@ fn apply_fields(data: &mut Value, fields: &Overlay) -> Result<()> {
 }
 
 /// 运行时与界面读取同一份字段和集合修改。原有 6 个基础字段继续使用原文件格式。
-pub(crate) fn apply(data: &mut Value, selection: &Value) -> Result<()> {
+pub(crate) fn apply(data: &mut Value, selection: &Value) -> Result<Vec<usize>> {
     let fields = overlay(&selection["advanced"])?;
     apply_fields(data, &fields)?;
     network::check_pools(data, &fields)?;

@@ -3,6 +3,7 @@ pub(crate) mod history;
 pub(crate) mod icons;
 mod storage;
 use super::applications::{self, Owner, Probe};
+use super::rule_hits::Index;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -394,8 +395,14 @@ pub(super) fn reduced_connections(response: impl std::io::Read) -> Result<Value>
 
 impl Monitor {
     /// 只访问本应用的本机控制器。线程退出前再读取一次，保留最后一段上传下载量。
-    pub fn start(local: PathBuf, client: Client, base: String, secret: String) -> Self {
-        Self::sample(local, move || {
+    pub fn start(
+        local: PathBuf,
+        hits: Arc<Index>,
+        client: Client,
+        base: String,
+        secret: String,
+    ) -> Self {
+        Self::sample(local, hits, move || {
             client
                 .get(format!("{base}/connections"))
                 .bearer_auth(&secret)
@@ -409,8 +416,12 @@ impl Monitor {
 
     /// 管道仅承载实时采样，文件读写和统计周期仍属于交互用户。
     #[cfg(windows)]
-    pub fn remote(local: PathBuf, ch: Arc<crate::platform::windows::service::Channel>) -> Self {
-        Self::sample(local, move || {
+    pub fn remote(
+        local: PathBuf,
+        hits: Arc<Index>,
+        ch: Arc<crate::platform::windows::service::Channel>,
+    ) -> Self {
+        Self::sample(local, hits, move || {
             // 优先取含端口、规则和时间的完整快照，接口不可用时仍可读取基本计数。
             let call = super::proxy::api::Call {
                 op: "connections".into(),
@@ -431,13 +442,17 @@ impl Monitor {
     }
 
     /// 普通代理与服务模式共用同一采样和清除逻辑。
-    fn sample(local: PathBuf, read: impl Fn() -> Option<Snapshot> + Send + 'static) -> Self {
+    fn sample(
+        local: PathBuf,
+        hits: Arc<Index>,
+        read: impl Fn() -> Option<Snapshot> + Send + 'static,
+    ) -> Self {
         let (sender, rx) = mpsc::channel();
         let connections = Arc::new(Mutex::new(None));
         let current = Arc::clone(&connections);
         let thread = thread::spawn(move || {
             let mut last = Instant::now();
-            let mut recorder = history::Recorder::default();
+            let mut recorder = history::Recorder::new(hits);
             loop {
                 let signal = rx.recv_timeout(Duration::from_secs(1));
                 let done = matches!(

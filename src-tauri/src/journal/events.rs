@@ -15,6 +15,9 @@ impl Command {
             Self::History(_) => return None,
             Self::Config(request) => match request {
                 C::Load
+                | C::SimulateRule { .. }
+                | C::RuleConflicts { .. }
+                | C::RuleStats { .. }
                 | C::UpdateSettings { .. }
                 | C::CheckUpdate
                 | C::Preview { .. }
