@@ -1,0 +1,145 @@
+/* 仅内核工具和日志页共用这组样式。 */
+.bee-tools {
+  --tool-alert: #c7394b;
+}
+.dark .bee-tools {
+  --tool-alert: #ff94a0;
+}
+.bee-tools :where(.tool-stack) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.bee-tools :where(.tool-card) {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--card);
+}
+.bee-tools :where(.tool-row) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.bee-tools :where(.tool-grow) {
+  flex: 1;
+  min-width: 0;
+}
+.bee-tools :where(.tool-summary) {
+  color: var(--quiet);
+  text-align: center;
+  padding: 36px 12px;
+}
+.bee-tools :where(.tool-note) {
+  font-size: 12px;
+  color: var(--quiet);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.bee-tools :where(.tool-ok) {
+  font-size: 13px;
+  color: var(--positive);
+  overflow-wrap: anywhere;
+}
+.bee-tools :where(.tool-error) {
+  font-size: 13px;
+  color: var(--tool-alert);
+  overflow-wrap: anywhere;
+}
+.bee-tools :where(.tool-primary, .tool-button, .tool-danger) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  line-height: 1.45;
+  background: var(--card);
+  color: var(--body);
+  box-shadow: var(--shadow);
+}
+.bee-tools :where(.tool-button):is(:hover, [aria-pressed='true']):not(:disabled) {
+  background: var(--tint);
+  color: var(--brand);
+}
+.bee-tools :where(.tool-primary) {
+  background: var(--brand);
+  border-color: transparent;
+  color: var(--card);
+}
+.bee-tools :where(.tool-primary):hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+.bee-tools :where(.tool-danger) {
+  color: var(--tool-alert);
+  border-color: color-mix(in srgb, var(--tool-alert) 25%, var(--card));
+}
+.bee-tools :where(.tool-danger):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tool-alert) 9%, var(--card));
+}
+.bee-tools :is(button, input, select, textarea):disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.bee-tools :where(input:not([type='checkbox'], [type='radio']), select, textarea) {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 35px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--subtle);
+  color: var(--ink);
+  padding: 7px 10px;
+  font: inherit;
+  line-height: 1.45;
+}
+.bee-tools :where(select) {
+  padding-right: 7px;
+}
+.bee-tools :where(input, textarea)::placeholder {
+  color: var(--weak);
+}
+.bee-tools :where(input, select, textarea):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 65%, transparent);
+  outline-offset: 1px;
+}
+.bee-tools :where(.tool-card h3) {
+  font-size: 14px;
+  color: var(--ink);
+  font-weight: 610;
+}
+.bee-tools :where(.tool-card h3 + .tool-note) {
+  margin-top: 4px;
+}
+.bee-tools :where(.tool-code) {
+  font:
+    12px/1.65 Consolas,
+    'SFMono-Regular',
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  font-variant-ligatures: none;
+  user-select: text;
+}
+.bee-tools :where(summary) {
+  cursor: pointer;
+  color: var(--body);
+  font-size: 13px;
+  font-weight: 550;
+}
+.bee-tools :where(summary):hover {
+  color: var(--brand);
+}
+.bee-tools :where(details[open] summary) {
+  margin-bottom: 12px;
+}

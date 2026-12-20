@@ -1,0 +1,81 @@
+import { client } from '@/services/client'
+import { useSubscriptionStore } from '@/features/subscriptions/store'
+import { t } from '@/lib/i18n'
+import type { Subscription } from '@/types/subscription'
+
+/** 键为允许修改的 YAML 字段路径。缺省字段和显式 false、0、空列表分别保留。 */
+export interface SettingsView {
+  revision: string
+  cloud: Record<string, unknown>
+  effective: Record<string, unknown>
+  overridden: string[]
+  /** 已应用集合改名的 ipcidr 规则集合，不传输集合地址或正文。 */
+  routeProviders: string[]
+}
+export type Section =
+  'proxies' | 'proxy-groups' | 'rules' | 'proxy-providers' | 'rule-providers' | 'sub-rules'
+/** 编辑窗口内的完整值不能进入普通订阅快照。 */
+export interface CollectionItem {
+  id: string
+  value: string | Record<string, unknown>
+  source: 'cloud' | 'local' | 'edited' | 'deleted'
+  original?: string | Record<string, unknown>
+  /** 子规则内的稳定标识与当前生效的规则逐条对应，重复表达式也可独立编辑。 */
+  ruleIds?: string[]
+  /** 当引用对象改过名时，原始行标识和供用户恢复的表达式分别传递。 */
+  originalRuleIds?: string[]
+  /** 已更名内联节点对应的原名，供字段恢复使用。 */
+  payloadOrigins?: (string | null)[]
+}
+export type CollectionView = Record<Section, CollectionItem[]> & { revision: string }
+export interface CollectionChange {
+  section: Section
+  kind: 'add' | 'edit' | 'delete' | 'move' | 'restore' | 'reset'
+  id?: string
+  value?: string | Record<string, unknown>
+  before?: string | null
+  /** 内联节点在已确认版本中的行号。新行使用 null，避免改名时复制旧的密码和其他参数。 */
+  payloadIndices?: (number | null)[]
+}
+
+/** 仅当前编辑器读取详细配置。版本随原文和本类增强而变，旧窗口不得覆盖新修改。 */
+async function access<T>(
+  id: string,
+  area: 'settings' | 'collections',
+  revision?: string,
+  change?: unknown,
+): Promise<T> {
+  const store = useSubscriptionStore()
+  if (id !== store.activeId) throw new Error(t('配置项已更新，请重新打开'))
+  const result = await client<{ view: T; profile?: Subscription }>({
+    action: 'enhancement',
+    id,
+    area,
+    revision,
+    change,
+  })
+  if (result.profile) await store.acceptEnhancement(result.profile)
+  if (id !== store.activeId) throw new Error(t('配置项已更新，请重新打开'))
+  return result.view
+}
+
+/** 高级设置仅在用户进入相应页面时读取。 */
+export function loadSettings(id: string) {
+  return access<SettingsView>(id, 'settings')
+}
+/** 每次只传递一个配置项，原生端计算其叶子字段增量。 */
+export function saveSetting(id: string, revision: string, key: string, value: unknown) {
+  return access<SettingsView>(id, 'settings', revision, { kind: 'set', key, value })
+}
+/** 全部恢复只影响设置。调用方复用单项恢复的 TUN 确认，节点、排序和规则编辑保持不变。 */
+export function restoreSetting(id: string, revision: string, key?: string) {
+  return access<SettingsView>(id, 'settings', revision, { kind: 'restore', key })
+}
+/** 用户打开集合编辑器时才请求节点的详细参数。 */
+export function loadCollections(id: string) {
+  return access<CollectionView>(id, 'collections')
+}
+/** 提交后使用经校验的最新集合和过滤后的订阅投影。 */
+export function saveCollection(id: string, revision: string, change: CollectionChange) {
+  return access<CollectionView>(id, 'collections', revision, change)
+}

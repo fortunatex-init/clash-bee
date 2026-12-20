@@ -1,0 +1,134 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import { client } from '@/services/client'
+import { clientError, t } from '@/lib/i18n'
+import { useNotice } from '@/composables/useNotice'
+
+/** 仅传输当前时间范围的聚合值，不向界面返回连接 ID 或凭据。 */
+export interface Hour {
+  up: number
+  down: number
+  direct: number
+  proxy: number
+  apps: Record<string, number>
+  /** 按应用标识计量，并附带名称及代表进程文件名。 */
+  appLabels?: Record<string, { name: string; process: string }>
+  hosts: Record<string, number>
+  nodes: Record<string, number>
+}
+/** 内核回报的实际状态只读展示。UUID 用于拒绝上一个订阅的迟到响应。 */
+export interface Runtime {
+  /** 仅在更换内核进程时变化，隔离上个实例的异步结果。 */
+  instance?: string
+  id: string
+  mode: '规则' | '全局' | '直连'
+  ipv6: boolean | null
+  tun: boolean | null
+  ports: Record<string, number>
+  groups: Record<string, { now: string | null; all: string[] }>
+}
+interface Live {
+  /** 转发内核、独立测速进程和控制器的综合状态。 */
+  coreState?: 'idle' | 'running' | 'failed'
+  runtime?: Runtime
+  /** 当前实例的活动连接数。采样尚未成功时不把未知显示为零。 */
+  connectionCount?: number | null
+  /** 本次会话是否仍持有系统代理，与下次启动偏好分开。 */
+  systemProxy?: boolean
+  syncError?: string
+  ports: Record<string, number> | null
+  error: string | null
+  statsError?: string
+  stats?: {
+    up: number
+    down: number
+    /** 后台按采样周期生成，独立于页面生命周期和轮询频率。 */
+    samples: { up: number; down: number }[]
+    failed: boolean
+    /** 本机自然日内的用量，独立于订阅服务商的配额和统计页选中的日期。 */
+    today: { up: number; down: number }
+    hours?: { time: number; data: Hour }[]
+  }
+}
+
+/** 字节和每秒速率共用单位，未采集与真实零值分开显示。 */
+export function bytes(n: number) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  const i = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log2(Math.max(n, 1)) / 10)))
+  const scaled = n / 1024 ** i
+  return Number(scaled.toFixed(i === 0 ? 0 : scaled < 10 ? 2 : 1)) + ' ' + units[i]
+}
+
+export const useTraffic = defineStore('traffic', () => {
+  const { notify } = useNotice()
+  const live = ref<Live>()
+  const pending = ref(false)
+  // 速率每次采样都会变化，只有运行配置或选点改变时才更新策略组列表。
+  const runtime = ref<Runtime>()
+  let signature = ''
+  const failure = ref('')
+  const range = ref<{ start: number; end: number }>()
+  let generation = 0
+  let polling = false
+  const on = computed(() => !!live.value?.ports)
+  const ports = computed(() =>
+    Object.entries(live.value?.ports ?? {})
+      .filter(([, n]) => n > 0)
+      .map(
+        ([k, n]) =>
+          (k === 'mixed-port' ? t('混合', 'Mixed') : k === 'port' ? 'HTTP' : 'SOCKS') +
+          ' 127.0.0.1:' +
+          n,
+      )
+      .join(' · '),
+  )
+  /** 读取真实进程状态。切换时间范围和连接时丢弃此前的异步结果。 */
+  async function poll(force = false) {
+    if (!force && polling) return
+    polling = true
+    const id = ++generation
+    try {
+      const next = await client<Live>({ action: 'traffic', ...range.value })
+      if (id !== generation) return
+      if (next.error && next.error !== live.value?.error) notify(clientError(next.error))
+      const version = JSON.stringify(next.runtime) ?? ''
+      if (version !== signature) {
+        runtime.value = next.runtime
+        signature = version
+      }
+      live.value = next
+      failure.value = ''
+    } catch (e) {
+      if (id === generation) {
+        // 轮询失败不能证明内核已退出，保留上一次确认的实例和监听，直到收到新快照。
+        failure.value = e instanceof Error ? e.message : t('流量统计不可用')
+      }
+    } finally {
+      if (id === generation) polling = false
+    }
+  }
+  /** 概览复用速率和今日汇总，进入统计页后才请求选定时间段的小时明细。 */
+  function show(next?: { start: number; end: number }) {
+    range.value = next
+    if (live.value?.stats) live.value.stats.hours = undefined
+    void poll(true)
+  }
+  /** 启动恢复明确请求开启，避免轮询时序导致反向切换。成功与否均回读真实状态。 */
+  async function setConnection(enabled: boolean) {
+    if (pending.value) return
+    pending.value = true
+    try {
+      await client({ action: 'connection', enabled })
+    } catch (e) {
+      if (e instanceof Error) notify(e.message)
+    } finally {
+      await poll(true)
+      pending.value = false
+    }
+  }
+  /** 概览和快捷键以最近一次确认的真实状态决定切换方向。 */
+  function toggle() {
+    return setConnection(!on.value)
+  }
+  return { live, runtime, ports, on, pending, poll, show, toggle, setConnection, failure }
+})

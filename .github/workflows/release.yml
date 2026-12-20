@@ -1,0 +1,288 @@
+name: Desktop release
+
+# 手动从 master 发布源码版本，或推送与源码一致的标签。两种入口共用检查和发布流程。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/master' || github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check version, release and source revision
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 - <<'PY'
+          import json, re, tomllib
+          from pathlib import Path
+          v = json.loads(Path("package.json").read_text())["version"]
+          number = r"(?:0|[1-9][0-9]*)"
+          if not re.fullmatch(rf"{number}\.{number}\.{number}(?:-rc\.[1-9][0-9]*)?", v):
+              raise SystemExit("Expected X.Y.Z or X.Y.Z-rc.N")
+          if v != tomllib.loads(Path("src-tauri/Cargo.toml").read_text())["package"]["version"]:
+              raise SystemExit("package.json and Cargo.toml versions differ")
+          print(v)
+          PY
+          )
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Version mismatch. Source expects $tag"
+            exit 1
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "::error::Release $tag already exists"
+            exit 1
+          fi
+          # 仅对已合入 master 的提交使用发布密钥。
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...master" --jq .status)
+          [[ "$status" == identical || "$status" == ahead ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    name: Package · ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, platform: windows-x64, bundle: nsis, ext: exe }
+          - { os: macos-15, platform: macos-arm64, bundle: dmg, ext: dmg }
+          - { os: ubuntu-24.04, platform: linux-x64, bundle: appimage, ext: AppImage }
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PLATFORM: ${{ matrix.platform }}
+      BUNDLE: ${{ matrix.bundle }}
+      EXT: ${{ matrix.ext }}
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl wget file libssl-dev libfuse2t64 \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libx11-dev libxcb1-dev
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - uses: ./.github/actions/rust-cache
+        with:
+          profile: release
+      - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      # 独立的 CI 服务身份。缺失时中止，避免 build.rs 临时生成不兼容的新密钥。
+      - name: Prepare Windows service signing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SERVICE_KEY: ${{ secrets.CLASH_BEE_SERVICE_KEY }}
+        run: |
+          $seed = [Convert]::FromBase64String($env:SERVICE_KEY)
+          if ($seed.Length -ne 32) { throw 'Invalid CLASH_BEE_SERVICE_KEY' }
+          [IO.File]::WriteAllBytes('src-tauri/service/release.key', $seed)
+      - name: Build native installer
+        shell: bash
+        env:
+          NO_STRIP: 'true'
+        run: pnpm run tauri build --bundles "$BUNDLE" -- --locked
+      - name: Remove temporary signing material
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath 'src-tauri/service/release.key') {
+            Remove-Item -LiteralPath 'src-tauri/service/release.key' -Force
+          }
+      - name: Verify native payload and stage release packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- pnpm-lock.yaml src-tauri/Cargo.lock
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cd src-tauri/target/release
+          case "$PLATFORM" in
+            windows-x64)
+              7z l bundle/nsis/*.exe > installer.txt
+              for f in clash-bee.exe mihomo.exe ClashBeeService.exe ClashBeeService.sig; do
+                test -s "$f"
+                grep -Fqi "$f" installer.txt
+              done
+              if grep -Fqi 'release.key' installer.txt; then exit 1; fi
+              ;;
+            macos-arm64)
+              test "$(uname -m)" = arm64
+              # 仅构建 DMG 时，打包工具可能会清理临时 .app。直接核对镜像里的最终文件。
+              image=(bundle/dmg/*.dmg)
+              test "${#image[@]}" -eq 1
+              hdiutil verify "${image[0]}"
+              mount_dir=$(mktemp -d)
+              hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${image[0]}"
+              trap 'hdiutil detach "$mount_dir"' EXIT
+              app="$mount_dir/Clash Bee.app/Contents"
+              main=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+              ls -l "$app/MacOS"
+              for f in "$main" mihomo; do
+                test -x "$app/MacOS/$f"
+                lipo "$app/MacOS/$f" -verify_arch arm64
+              done
+              # 更新器要求归档首层是完整的 .app，复用已校验的镜像内容。
+              COPYFILE_DISABLE=1 tar -czf "$GITHUB_WORKSPACE/out/Clash-Bee-${TAG#v}-$PLATFORM.app.tar.gz" -C "$mount_dir" "Clash Bee.app"
+              ;;
+            linux-x64)
+              test "$(uname -m)" = x86_64
+              bundle/appimage/*.AppImage --appimage-extract >/dev/null
+              for f in clash-bee mihomo; do
+                test -x "squashfs-root/usr/bin/$f"
+              done
+              ;;
+          esac
+          files=(bundle/"$BUNDLE"/*."$EXT")
+          test "${#files[@]}" -eq 1
+          test -s "${files[0]}"
+          cp "${files[0]}" "$GITHUB_WORKSPACE/out/Clash-Bee-${TAG#v}-$PLATFORM.$EXT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.platform }}
+          path: out/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    # 同一版本的手动运行和标签推送不能并发写入发布页。
+    concurrency: publish-${{ needs.prepare.outputs.tag }}
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # 必须是同一提交的原生测试通过。不要用其他分支最近一次的成功代替。
+      - name: Require desktop checks for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          run=$(gh run list --workflow desktop-checks.yml --commit "$GITHUB_SHA" --branch master --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          test -n "$run" || { echo "::error::Run Desktop checks on master first"; exit 1; }
+          while true; do
+            result=$(gh api "repos/$GH_REPO/actions/runs/$run" --jq '.conclusion // "pending"')
+            case "$result" in
+              success) break ;;
+              pending) sleep 20 ;;
+              *) echo "::error::Desktop checks ended with $result"; exit 1 ;;
+            esac
+          done
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installer-*
+          path: out
+          merge-multiple: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # 独立的更新密钥仅传入签名步骤，不交给三端构建或发布命令。
+      - name: Sign and verify all update packages
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.CLASH_BEE_UPDATER_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: node .github/scripts/sign_updates.mjs
+      - name: Publish the tagged release
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 手动发布可创建标签。已有标签必须指向本次构建，不能覆盖或挪动。
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+            target=(--verify-tag)
+          else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$GITHUB_REF" = refs/heads/master
+            test "$(gh api "repos/$GH_REPO/branches/master" --jq .commit.sha)" = "$GITHUB_SHA"
+            target=(--target "$GITHUB_SHA")
+          fi
+          version="${TAG#v}"
+          prefix="Clash-Bee-$version"
+          files=("$prefix-windows-x64.exe" "$prefix-macos-arm64.dmg" "$prefix-linux-x64.AppImage" "$prefix-macos-arm64.app.tar.gz" latest.json)
+          for f in "${files[@]}"; do test -s "$f"; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+
+          flags=()
+          if [[ "$version" == *-rc.* ]]; then
+            flags=(--prerelease --latest=false)
+            echo '预发行版，供测试使用。' > notes.md
+          else
+            : > notes.md
+          fi
+          url="https://github.com/$GH_REPO/releases/download/$TAG"
+          source="https://github.com/$GH_REPO/blob/$TAG"
+          cat >> notes.md <<NOTES
+
+          ## 下载
+
+          | 系统 | 下载 | 说明 |
+          | --- | --- | --- |
+          | Windows | [x64 安装包]($url/${files[0]}) | 此前使用本地测试包的用户，首次使用 TUN 时可能需要重新安装服务。 |
+          | macOS | [Apple 芯片 DMG]($url/${files[1]}) | 未公证。 |
+          | Linux | [x64 AppImage]($url/${files[2]}) | 运行前请赋予执行权限。 |
+
+          请自备订阅或 YAML 配置。[SHA-256 校验值]($url/SHA256SUMS.txt) · [更新日志]($source/CHANGELOG.md) · [第三方许可]($source/THIRD_PARTY_NOTICES.md)
+          NOTES
+
+          # 仅摘录本次版本说明，不把以前版本的变化重复发布。
+          awk -v version="$version" '
+            /^## / { if (found) exit; found = ($2 == version); next }
+            found { print }
+          ' ../CHANGELOG.md > changes.md
+          if grep -q '[^[:space:]]' changes.md; then
+            printf '\n## 本次更新\n\n' >> notes.md
+            cat changes.md >> notes.md
+          fi
+          gh release create "$TAG" "${target[@]}" "${files[@]}" SHA256SUMS.txt \
+            --title "Clash Bee $TAG" --notes-file notes.md "${flags[@]}"
+
+      - name: Verify published assets and retire matching release candidates
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ../.github/scripts/verify_release.py

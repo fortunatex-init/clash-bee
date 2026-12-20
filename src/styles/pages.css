@@ -1,0 +1,418 @@
+/* 节点与订阅保持相同的信息顺序，选中和增强状态均有文字或图标标识。 */
+.browser .section-title {
+  margin-bottom: 26px;
+}
+.section-title small {
+  font-size: 12px;
+  color: var(--quiet);
+  font-weight: 400;
+  margin-left: 10px;
+}
+.list-tools {
+  min-width: 0;
+  gap: 10px;
+}
+.search {
+  min-width: 0;
+  width: 205px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  padding: 0 12px;
+  gap: 8px;
+  color: var(--quiet);
+  height: 36px;
+  font-size: 13px;
+}
+.search:focus-within {
+  outline: 2px solid color-mix(in srgb, var(--brand) 44%, transparent);
+  outline-offset: 1px;
+}
+.search input {
+  width: 100%;
+  min-width: 0;
+  color: var(--ink);
+  outline: 0;
+}
+.search input::placeholder {
+  color: var(--quiet);
+}
+.nodes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+}
+.nodes button {
+  position: relative;
+  min-width: 0;
+  gap: 15px;
+  text-align: left;
+  border-radius: 14px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  min-height: 98px;
+}
+.nodes button:hover {
+  border-color: var(--brand);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 14px #212d790b;
+}
+.nodes button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--tint) 62%, var(--card));
+  border-color: var(--brand);
+  box-shadow: inset 0 0 0 0.4px var(--brand);
+}
+.nodes .flag {
+  width: 32px;
+  height: 32px;
+}
+.n-meta b,
+.n-meta small {
+  display: block;
+}
+.n-meta b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.n-meta small {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.nodes .node-speed {
+  margin-left: auto;
+  font-size: 13px;
+}
+.slow,
+.node-pick .node-speed.slow {
+  color: #bb701c;
+}
+.dark .slow,
+.dark .node-pick .node-speed.slow {
+  color: #ffc870;
+}
+.slow .bars i:nth-child(n + 3) {
+  opacity: 0.25;
+}
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  color: var(--quiet);
+  padding: 70px 0;
+}
+.rule {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 9% 24% minmax(0, 1fr) 24%;
+  color: var(--body);
+  min-height: 57px;
+  border-bottom: 1px solid var(--divider);
+  padding: 0 18px;
+  font-size: 13px;
+}
+.rule:last-child {
+  border: 0;
+}
+.rule.label {
+  background: var(--subtle);
+  min-height: 40px;
+  border-radius: 9px;
+  border: 0;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.rule strong {
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  padding-right: 10px;
+  color: var(--ink);
+}
+.rule span:first-child {
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+}
+.rule span:last-child {
+  text-align: center;
+}
+.proxied,
+.direct {
+  background: var(--tint);
+  font-size: 12px;
+  border-radius: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  justify-self: center;
+  padding: 3px 11px;
+  color: var(--brand);
+}
+.direct {
+  background: color-mix(in srgb, var(--green) 11%, var(--card));
+  color: var(--positive);
+}
+.profile.full .sub-body {
+  margin: 26px 0 10px;
+}
+.profile.full .tag {
+  font-size: 12px;
+}
+.enhance-status {
+  gap: 10px;
+  background: linear-gradient(110deg, var(--card), var(--tint));
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 22px var(--pad);
+}
+.options {
+  display: grid;
+  grid-template-columns: minmax(214px, 28%) minmax(0, 1fr);
+  padding: 0;
+  min-height: 460px;
+  overflow: hidden;
+}
+.optionlist {
+  padding: 18px 14px;
+  background: color-mix(in srgb, var(--back) 36%, var(--card));
+  border-right: 1px solid var(--divider);
+}
+.optionlist button {
+  gap: 11px;
+  width: 100%;
+  min-height: 50px;
+  border-radius: 10px;
+  color: var(--body);
+  margin-bottom: 7px;
+  position: relative;
+  padding-inline: 13px;
+}
+.optionlist button[aria-pressed='true'] {
+  color: var(--brand);
+  background: var(--tint);
+  font-weight: 600;
+}
+.optionlist button[aria-pressed='true']:before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  width: 3px;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--brand);
+}
+.optionlist button small {
+  color: var(--quiet);
+  margin-left: auto;
+  font-weight: 450;
+  font-size: 12px;
+}
+.optionlist button i {
+  border-radius: 50%;
+  background: var(--brand);
+  width: 6px;
+  height: 6px;
+}
+.optionbody {
+  padding: clamp(24px, 3vw, 42px);
+  animation: appear 0.24s ease;
+}
+.optionbody h2 {
+  font-size: 20px;
+}
+.optionbody code {
+  background: var(--subtle);
+  font-size: 12px;
+  color: var(--quiet);
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.actual {
+  margin: 22px 0;
+}
+.actual strong {
+  font-size: 32px;
+  letter-spacing: -0.6px;
+  font-weight: 630;
+}
+.actual .source {
+  color: var(--brand);
+  font-size: 13px;
+}
+.choices {
+  border: 1px solid var(--line);
+  overflow: hidden;
+  border-radius: 15px;
+}
+.choices label {
+  cursor: pointer;
+  min-height: 88px;
+  padding: 15px 20px;
+  gap: 15px;
+}
+.choices label:has(input:checked) {
+  background: color-mix(in srgb, var(--tint) 48%, var(--card));
+}
+.choices label:hover {
+  background: color-mix(in srgb, var(--tint) 70%, var(--card));
+}
+.choices label + label,
+.editline {
+  border-top: 1px solid var(--line);
+}
+.choices b {
+  font-weight: 600;
+  font-size: 14px;
+}
+.choices input {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--weak);
+  border-radius: 50%;
+  flex: none;
+  cursor: pointer;
+}
+.choices input:checked {
+  border: 5px solid var(--brand);
+  background: var(--card);
+}
+.choices .choice-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.choices label strong {
+  margin-left: auto;
+  color: var(--body);
+  font-weight: 550;
+}
+.editline {
+  min-height: 80px;
+  padding: 14px 20px;
+  gap: 15px;
+}
+.editline > span {
+  font-size: 13px;
+  color: var(--quiet);
+}
+.editline .segments {
+  flex: 1;
+  max-width: 320px;
+}
+@media (min-width: 1001px) {
+  .compact {
+    --rail: 80px;
+  }
+  .compact .navpane {
+    padding-inline: 13px;
+  }
+  .compact .navpane nav button,
+  .compact .navpane .brand,
+  .compact .version {
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .compact .navpane nav span,
+  .compact .brand span,
+  .compact .version > div {
+    display: none;
+  }
+}
+@media (max-height: 775px) and (min-width: 741px) {
+  .shell {
+    --gap: 16px;
+    --pad: 20px;
+    --topbar-height: 70px;
+    --page-bottom: 18px;
+  }
+  .hero {
+    height: 182px;
+  }
+  .node-pick {
+    margin-top: 17px;
+  }
+  .split {
+    min-height: 281px;
+  }
+  .chart {
+    min-height: 103px;
+    margin-top: 18px;
+  }
+  .mode-box {
+    padding-top: 15px;
+  }
+  .mode-box .segments {
+    margin-top: 13px;
+  }
+  .profile {
+    padding-block: 15px;
+  }
+  .sub-body {
+    margin-top: 11px;
+  }
+}
+@media (max-width: 1110px) {
+  .shell {
+    --pad: 20px;
+    --gutter: 24px;
+    --rail: 180px;
+    --gap: 16px;
+  }
+  .shell.compact {
+    --rail: 80px;
+  }
+  .navpane {
+    padding-inline: 13px;
+  }
+  .navpane nav button {
+    gap: 10px;
+    padding-inline: 14px;
+  }
+  .split {
+    grid-template-columns: minmax(0, 1.55fr) minmax(270px, 1fr);
+  }
+  .nodes button {
+    padding: 17px;
+    gap: 13px;
+  }
+}
+@media (max-width: 1000px) {
+  .shell,
+  .shell.compact {
+    --rail: 76px;
+    --pad: 19px;
+    --gutter: 22px;
+  }
+  .navpane nav button,
+  .brand,
+  .version {
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .navpane nav span,
+  .brand span,
+  .version > div,
+  .fold {
+    display: none;
+  }
+  .nodes .flag {
+    width: 26px;
+    height: 26px;
+  }
+  .n-meta b {
+    font-size: 14px;
+  }
+  .nodes .node-speed {
+    font-size: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

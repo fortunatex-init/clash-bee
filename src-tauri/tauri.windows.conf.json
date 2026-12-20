@@ -1,0 +1,18 @@
+{
+  "build": {
+    "beforeBundleCommand": "node src-tauri/service/bundle.mjs"
+  },
+  "bundle": {
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "installerHooks": "installer/upgrade.nsh",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp"
+      }
+    },
+    "resources": { "binaries/windows/": "" }
+  }
+}

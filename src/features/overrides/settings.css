@@ -1,0 +1,138 @@
+/* 按设置页可用宽度切换布局，侧栏收起后也能利用多出的空间。 */
+.settings-page {
+  --settings-gap: clamp(12px, 1.5vh, 18px);
+  --settings-pad: clamp(16px, 1.65vw, 24px);
+  container: settings / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--settings-gap);
+  min-width: 0;
+}
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--settings-gap);
+}
+@container settings (max-width: 760px) {
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.settings-page .settings-group {
+  display: flex;
+  flex-direction: column;
+  padding: 12px var(--settings-pad) 4px;
+}
+.settings-group > .settings-heading {
+  margin-bottom: 4px;
+}
+.settings-page .settings-heading,
+.settings-page .service-row h2,
+.settings-page .core-tools-entry > strong {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 650;
+}
+.settings-page .settings-heading > svg,
+.settings-page .service-row h2 > svg,
+.settings-page .core-tools-entry > svg:first-child {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  color: var(--brand);
+  background: var(--tint);
+  border-radius: 10px;
+  stroke-width: 1.9;
+}
+.settings-page .core-tools-entry > strong {
+  flex: none;
+}
+.settings-page .pref-row,
+.settings-page .settings-group .setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: clamp(54px, 7vh, 66px);
+  padding-block: 6px;
+}
+.settings-page .pref-row + .pref-row {
+  border-top: 1px solid var(--divider);
+}
+.settings-page .pref-row label,
+.settings-page .pref-row h3 {
+  display: block;
+  font-size: 14px;
+  font-weight: 560;
+  color: var(--ink);
+}
+.settings-page .pref-row.unavailable label {
+  color: var(--quiet);
+}
+.settings-page .pref-row small:not(.warning),
+.settings-page .settings-heading small {
+  display: block;
+  margin-top: 2px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.settings-page .pref-row > button:not([role='switch']),
+.settings-page .manage-row button,
+.settings-page .summary-actions > button,
+.settings-page .service-row button {
+  height: 34px;
+  border-radius: 9px;
+  padding-inline: 12px;
+  font-size: 13px;
+  font-weight: 520;
+}
+/* 双列时给继承、还原和编辑操作留出空间。 */
+.settings-page .settings-group .field-edit {
+  max-width: min(63%, calc(100% - 155px));
+  gap: 6px;
+}
+.settings-page .settings-group .origin {
+  column-gap: 4px;
+  row-gap: 0;
+}
+.settings-page .delay-settings .origin {
+  flex-wrap: nowrap;
+}
+.settings-page .delay-settings .origin > svg {
+  flex: none;
+}
+.settings-page .settings-group .field-edit .segments {
+  width: clamp(180px, 18vw, 238px);
+  min-width: 0;
+}
+.settings-page .settings-group .segments button {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.settings-page .settings-group .field-edit input {
+  text-overflow: ellipsis;
+}
+.settings-page .settings-group .field-edit form {
+  gap: 5px;
+}
+.settings-page .settings-note {
+  margin-top: auto;
+  padding-block: 4px 6px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+/* 窗口很窄时让编辑控件单独占一行，避免操作按钮挤掉输入框。 */
+@container settings (max-width: 390px) {
+  .settings-page .panel .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .settings-page .setting-row .field-edit {
+    max-width: 100%;
+    justify-content: flex-end;
+  }
+}

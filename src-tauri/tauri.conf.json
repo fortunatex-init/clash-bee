@@ -1,0 +1,34 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Clash Bee",
+  "identifier": "com.clashbee.app",
+  "app": {
+    "windows": [
+      { "title": "Clash Bee", "width": 1200, "height": 800, "decorations": false, "visible": false }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "externalBin": ["binaries/mihomo"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "windows": {
+      "nsis": {
+        "languages": ["English", "SimpChinese"],
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0RkQ3RkYzODQ2RTgzNjMKUldSamcyNkU4My85cEVRNG5kbXNOOExFdWx6TWdDalpXOVYwU0Z6OEF2cEQ0WjB6UWVIUURiNXgK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  },
+  "build": {
+    "beforeDevCommand": "pnpm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm run build",
+    "frontendDist": "../dist"
+  }
+}

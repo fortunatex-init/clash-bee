@@ -1,0 +1,13 @@
+[package]
+name = "clash-bee-service"
+version = "1.0.0"
+license = "MIT"
+edition = "2024"
+publish = false
+
+# 只有不兼容的管道格式变更才提升协议版本。
+[package.metadata.tun]
+protocol = 2
+
+[target.'cfg(windows)'.dependencies]
+clash-bee = { path = ".." }
