@@ -54,8 +54,18 @@ PageExEnd
       Quit
   FunctionEnd
 
-  ; 被动更新和首次安装不展示覆盖确认页。
+  ; 旧版客户端以 /P /UPDATE /R /ARGS 启动安装器。先识别原始参数，
+  ; 再读取安装记录（该操作也会设置 UpdateMode），保留手动 /P 的行为。
   Function BeeDirectoryPre
+    ${If} $UpdateMode = 1
+    ${AndIf} $PassiveMode = 1
+      ClearErrors
+      ${GetOptions} $InstallerArgs "/ARGS" $0
+      ${IfNot} ${Errors}
+        StrCpy $PassiveMode 0
+      ${EndIf}
+      ClearErrors
+    ${EndIf}
     Call BeeReadInstallation
     ${If} $BeeInstallDir == ""
     ${OrIf} $PassiveMode = 1

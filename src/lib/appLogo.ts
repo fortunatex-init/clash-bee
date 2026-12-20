@@ -25,16 +25,17 @@ export function initial(name: string | null) {
   return name?.trim().match(/^./u)?.[0].toUpperCase() || '?'
 }
 
-/** 与采集端共用应用标识。缺少归属时只查完整进程名，不按通用运行时猜测宿主。 */
+/** 保留采集端确认的宿主。Windows 旧记录只有不透明标识时，用更新后的精确别名归组。 */
 export function appInfo(process: string, productName?: string | null, appId?: string) {
   const stem = process.replace(/\.exe$/i, '')
   const key = stem.toLowerCase()
+  const canIdentify = !appId || (/\.exe$/i.test(process) && /^(exe|product|install|process):/.test(appId))
   const brand = appId?.startsWith('brand:')
     ? appId.slice(6)
-    : appId ? undefined : aliases.get(key) ?? aliases.get(productName?.trim().toLowerCase() ?? '')
+    : canIdentify ? aliases.get(key) ?? aliases.get(productName?.trim().toLowerCase() ?? '') : undefined
   const entry = brand && brands.get(brand)
   const name = entry ? t(entry.name, entry.en ?? entry.name) : productName?.trim() || stem
-  const id = appId || (brand ? 'brand:' + brand : key ? 'process:' + key : '')
+  const id = brand ? 'brand:' + brand : appId || (key ? 'process:' + key : '')
   return { id, brand, name, process }
 }
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
 import { computed } from 'vue'
-import { updatePrompt, resetPrompt, beginUpdate, updating, progress, progressText, updateError } from '@/features/maintenance/updates'
+import { updatePrompt, resetPrompt, beginUpdate, updating, progress, progressText, updateError, usesInstaller } from '@/features/maintenance/updates'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import CoreManager from '@/features/core/CoreManager.vue'
 import { Check, Download, X, Moon, PanelLeftClose, PanelLeftOpen, Sun } from '@lucide/vue'
@@ -97,7 +97,7 @@ const dark = computed(() => store.config.get('dark'))
         </template>
         <small v-else-if="updateError" class="update-error">{{ updateError }}</small>
         <small v-else>{{ updatePrompt.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}
-          · {{ t('安装后自动重启', 'Restarts after installation') }}</small>
+          · {{ usesInstaller(updatePrompt) ? t('下载后确认覆盖安装', 'Confirm in setup after download') : t('安装后自动重启', 'Restarts after installation') }}</small>
       </div>
       <button v-if="!updating" type="button" class="download" @click="beginUpdate(updatePrompt)">
         {{ updateError ? t('重试', 'Retry') : t('立即更新', 'Update now') }}

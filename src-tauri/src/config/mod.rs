@@ -1617,6 +1617,48 @@ mod tests {
         );
     }
 
+    /// 应用面板与主规则共享持久化和版本保护，界面不接收节点密码或其他订阅规则。
+    #[test]
+    fn app_routes_round_trip_without_leaking_or_rewriting_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage {
+            settings: dir.path().join("settings.yml"),
+            local: dir.path().join("data"),
+        };
+        let run = |request: Value| execute_in(&storage, serde_json::from_value(request).unwrap());
+        let content = "mixed-port: 18800\nproxies: [{name: node, type: ss, password: cloud-secret}]\nmode: rule\nrules: ['DOMAIN,private.test,DIRECT', 'PROCESS-NAME,wx.exe,node', 'MATCH,DIRECT']\n";
+        let snapshot =
+            run(json!({"action":"importFile","name":"Example","content":content})).unwrap();
+        let id = snapshot["profiles"][0]["id"].as_str().unwrap();
+        let load = json!({"action":"enhancement","area":"appRoutes","id":id});
+        let initial = run(load.clone()).unwrap();
+        assert_eq!(initial["view"]["rules"][0]["position"], 2);
+        assert!(!initial.to_string().contains("cloud-secret"));
+        assert!(!initial.to_string().contains("private.test"));
+        let mut request = load.clone();
+        request["revision"] = initial["view"]["revision"].clone();
+        request["change"] = json!({"kind":"routeApp","section":"rules","appId":"brand:wecom",
+            "route":{"policy":"DIRECT","targets":[r"C:\Program Files\Work\wx.exe","web.exe"]}});
+        let saved = run(request.clone()).unwrap();
+        assert_eq!(saved["view"]["rules"][0]["owner"], "brand:wecom");
+        assert_eq!(saved["view"]["rules"][2]["policy"], "node");
+        assert_eq!(run(load.clone()).unwrap()["view"], saved["view"]);
+        let editor = run(json!({"action":"enhancement","area":"collections","id":id})).unwrap();
+        assert_eq!(
+            editor["view"]["rules"][0]["value"],
+            r"PROCESS-PATH,C:\Program Files\Work\wx.exe,DIRECT"
+        );
+        assert_eq!(editor["view"]["revision"], saved["view"]["revision"]);
+        request["change"]["route"] = Value::Null;
+        assert!(run(request.clone()).is_err());
+        request["revision"] = saved["view"]["revision"].clone();
+        assert_eq!(run(request).unwrap()["view"], initial["view"]);
+        assert_eq!(
+            fs::read_to_string(storage.profile(Uuid::parse_str(id).unwrap())).unwrap(),
+            content
+        );
+    }
+
     /// 在隔离目录验证导入、还原、字段隔离和无效文件保护。
     #[test]
     fn file_import_keeps_original_and_survives_reload() {

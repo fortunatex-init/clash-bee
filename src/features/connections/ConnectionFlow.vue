@@ -8,6 +8,8 @@ import {
   ArrowUpRight,
   Boxes,
   ChartNoAxesColumn,
+  ChevronRight,
+  Pin,
   Server,
   Waypoints,
 } from '@lucide/vue'
@@ -17,7 +19,17 @@ import { speed, type Row } from './snapshot'
 import { bytes } from '@/features/traffic/store'
 import { buildFlow, traceFlow, visibleFlow, type Direction, type FlowNode } from './flow'
 
-const props = defineProps<{ rows: Row[]; paused: boolean; history?: boolean }>()
+import type { AppRoute } from '@/services/enhancements'
+
+const props = defineProps<{
+  rows: Row[]
+  paused: boolean
+  history?: boolean
+  routing?: string
+  routes?: Record<string, AppRoute>
+  saving?: boolean
+}>()
+const emit = defineEmits<{ route: [id?: string] }>()
 /** 历史流带表示所选连接累计字节，不能把它们展示为当前速率。 */
 function amount(value?: number) {
   return props.history && value != null ? bytes(value) : speed(value)
@@ -56,7 +68,7 @@ function leaveNode(event: MouseEvent) {
 /** 悬停明细只占用应用列，避免挡住正在追踪的出口和连线。 */
 const processCard = computed(() => {
   const node = viewport.value.app.nodes.find((n) => n.id === hover.value)
-  if (!node?.processes || node.processes.size < 2) return
+  if (!node?.processes || node.processes.size < 2 || props.routing === node.appId) return
   const center = node.y - scroll.value.app
   const above = center > height.value / 2
   const offset = (above ? height.value - center : center) + 20
@@ -92,10 +104,24 @@ watch(graph, ({ nodes }) => {
   if (!nodes.some((n) => n.id === hover.value)) hover.value = ''
 })
 
-/** 点击固定或取消高亮，不修改列表选中集和断开范围。 */
-function toggle(id: string) {
+/** 仅实时、有进程信息的应用支持分流；历史、出口和目标仍只固定路径。 */
+function editable(node: FlowNode) {
+  return !props.history && node.column === 'app' && !!node.appId && !!node.processes?.size
+}
+
+/** 面板关闭时解除对应的路径高亮，保留单独选中的出口和目标。 */
+watch(() => props.routing, (id, previous) => {
+  if (!id && previous && graph.value.nodes.some((n) => n.appId === previous && n.id === pinned.value))
+    pinned.value = ''
+})
+
+/** 面板与流向图共用选择，不修改列表选中集和断开范围。 */
+function toggle(node?: FlowNode) {
+  if (props.saving) return
+  const id = node?.id ?? ''
   pinned.value = pinned.value === id ? '' : id
   hover.value = ''
+  if (!props.history) emit('route', node && editable(node) && pinned.value ? node.appId : undefined)
 }
 
 /** 长域名优先保留末两段以方便辨认，分段仅用于省略显示，不参与流量归并。 */
@@ -144,7 +170,7 @@ const summary = computed(() => {
       both: direction === 'both',
       dense: graph.dense,
     }"
-    @keydown.esc="toggle('')"
+    @keydown.esc="toggle()"
   >
     <div class="flow-scroll">
       <div class="flow-bar">
@@ -235,13 +261,13 @@ const summary = computed(() => {
                 '--tone': node.color,
               }"
               :aria-pressed="pinned === node.id"
-              :aria-label="nodeTitle(node)"
+              :aria-label="nodeTitle(node) + (editable(node) ? ' · ' + t('应用分流', 'App routing') : '')"
               :title="(node.processes?.size ?? 0) > 1 ? undefined : nodeTitle(node)"
               @mouseenter="hover = node.id"
               @mouseleave="leaveNode"
               @focus="hover = node.id"
               @blur="hover = ''"
-              @click="toggle(node.id)"
+              @click="toggle(node)"
             >
               <span v-if="node.column !== 'host'" class="symbol">
                 <Boxes v-if="node.folded" :size="17" />
@@ -268,6 +294,10 @@ const summary = computed(() => {
                   </span>
                 </small>
               </span>
+              <template v-if="editable(node)">
+                <Pin v-if="routes?.[node.appId!]" class="route-mark pinned" :size="13" />
+                <ChevronRight v-else class="route-mark" :size="14" />
+              </template>
             </button>
           </div>
           <aside

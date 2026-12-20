@@ -30,7 +30,9 @@
 
 ![Live traffic by app, route and destination. Hovering over Steam reveals its processes before the view switches between download and upload.](docs/images/flow-en.gif)
 
-Open **Connections → Flow**. Hover over an app to see its processes, or click it to keep its connections highlighted. Switch to **History** to revisit past connections.
+**Connections** opens in Flow view. Hover over an app to see its processes. Click the app or the routing button in List view to choose a direct connection, a group or a proxy. Switch to **History** to revisit past connections.
+
+App routing applies to the current profile in Rule mode. It gives the process paths shown in the dialog priority and uses process names when paths are unavailable. Apps sharing an executable may match the same rule. Saving reloads the configuration and may briefly interrupt connections. Select **Follow rules** to remove the override for that app.
 
 _All demos and screenshots use sample data._
 
@@ -66,7 +68,7 @@ Once connected, open **Overview → Service checks**. Test one service or all 18
 
 ## Updates and tray behavior
 
-- In **Settings → Client updates**, choose stable or prerelease builds, check manually or turn off automatic checks. **Update now** downloads the update, verifies its signature, installs it and restarts the app. Users on rc.1 or rc.2 need to install a newer build manually once.
+- In **Settings → Client updates**, choose stable or prerelease builds, check manually or turn off automatic checks. **Update now** downloads the update and verifies its signature. On Windows, Clash Bee exits and opens setup. Select **Replace** to update in the existing folder. To change folders, uninstall first. On macOS and Linux, the app installs the update and restarts automatically. Users on rc.1 or rc.2 need to install a newer build manually once.
 - Closing the window keeps the app running in the tray by default. Choose **Quit Clash Bee** from the tray menu to exit.
 
 ## License

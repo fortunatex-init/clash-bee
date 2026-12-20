@@ -31,6 +31,7 @@ fn chatgpt_tools_share_one_application() {
     for file in [
         "codex.exe",
         "Codex-CLI.EXE",
+        "codex-computer-use.exe",
         "node_repl.exe",
         "codex-aarch64-pc-windows-msvc.exe",
     ] {
@@ -46,6 +47,37 @@ fn chatgpt_tools_share_one_application() {
         ),
         chat
     );
+}
+
+/// 只归并产品专用助手，不因发行商或相同前缀混入其他应用。
+#[test]
+fn product_specific_helpers_share_their_main_executable() {
+    for (main, helpers) in [
+        ("HrASMain", &["PCASPac", "PCASHive"][..]),
+        (
+            "PgyVisitorEnt",
+            &[
+                "PgyVisitorEntSafe",
+                "PgyVisitorEntSvr",
+                "PgyVisitorEntProcess",
+            ],
+        ),
+        (
+            "MuMuNxMain",
+            &["MuMuNxService", "MuMuNxUpdater", "MumuRemoteHealthd"],
+        ),
+        ("mCloud", &["mountSpace"]),
+        ("git", &["git-remote-https"]),
+    ] {
+        let expected = owner(&format!("{main}.exe"));
+        assert!(expected.key.starts_with("brand:"));
+        for helper in helpers {
+            assert_eq!(owner(&format!("{helper}.exe")), expected);
+        }
+    }
+    assert_ne!(owner("HrASMain.exe"), owner("HipsDaemon.exe"));
+    assert_ne!(owner("MuMuNxMain.exe"), owner("MuMuNxOther.exe"));
+    assert_ne!(owner("PgyVisitorEnt.exe"), owner("OrayShare.exe"));
 }
 
 #[test]

@@ -50,11 +50,13 @@ impl Command {
                     area,
                     change: Some(change),
                     ..
-                } if area == "collections" => match change["section"].as_str() {
-                    Some("rules") => ("编辑分流规则", "Edit routing rules"),
-                    Some("proxy-groups") => ("编辑策略组", "Edit proxy groups"),
-                    _ => ("编辑代理节点", "Edit proxies"),
-                },
+                } if area == "collections" || area == "appRoutes" => {
+                    match change["section"].as_str() {
+                        Some("rules") => ("编辑分流规则", "Edit routing rules"),
+                        Some("proxy-groups") => ("编辑策略组", "Edit proxy groups"),
+                        _ => ("编辑代理节点", "Edit proxies"),
+                    }
+                }
                 C::Enhancement {
                     change: Some(change),
                     ..

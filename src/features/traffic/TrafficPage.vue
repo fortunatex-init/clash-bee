@@ -240,7 +240,7 @@ const ranks = computed(() =>
       </button>
     </div>
     <div class="history-actions">
-      <RetentionDialog scope="trafficRetentionDays" class="retention" />
+      <RetentionDialog scope="trafficRetentionDays" />
       <button class="clear-history" @click="confirmClear" aria-haspopup="dialog">
         <Trash2 :size="15" />{{ t('清除统计', 'Clear history') }}
       </button>
@@ -381,7 +381,6 @@ const ranks = computed(() =>
   gap: 10px;
   margin-left: auto;
 }
-.history-actions :deep(.retention),
 .clear-history {
   font-size: 13px;
   font-weight: 500;
@@ -393,10 +392,6 @@ const ranks = computed(() =>
   background: var(--card);
   color: var(--body);
   border: 1px solid var(--line);
-}
-.history-actions :deep(.retention:hover) {
-  color: var(--brand);
-  background: var(--tint);
 }
 .clear-history:hover {
   color: #dc455b;

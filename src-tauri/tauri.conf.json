@@ -22,7 +22,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0RkQ3RkYzODQ2RTgzNjMKUldSamcyNkU4My85cEVRNG5kbXNOOExFdWx6TWdDalpXOVYwU0Z6OEF2cEQ0WjB6UWVIUURiNXgK",
       "requireSignedVersion": true,
-      "windows": { "installMode": "passive" }
+      "windows": { "installMode": "basicUi" }
     }
   },
   "build": {

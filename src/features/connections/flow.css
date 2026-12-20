@@ -1,6 +1,7 @@
 /* 复用连接列表剩余空间。小窗口只滚动图表，工具栏及统计保持原位。 */
 .flow {
   container-type: inline-size;
+  min-width: 0;
   --flow-blue: #377afe;
   --flow-violet: #9364f6;
   --flow-gold: #e19a30;
@@ -185,6 +186,15 @@
 }
 .caption {
   min-width: 0;
+}
+.route-mark {
+  margin-left: auto;
+  color: var(--quiet);
+  flex: none;
+}
+.route-mark.pinned,
+.app:hover .route-mark {
+  color: var(--brand);
 }
 .caption b,
 .caption small {

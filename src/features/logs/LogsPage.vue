@@ -83,6 +83,7 @@ function severity(value: string) {
       </button>
     </div>
     <div class="log-actions">
+      <RetentionDialog scope="logRetentionDays" />
       <button
         class="tool-button"
         :title="t('导出当前筛选的全部记录', 'Export all matching entries')"
@@ -186,7 +187,7 @@ function severity(value: string) {
     <footer>
       <div class="state">
         <span :class="['dot', { live: current && !offline && !error && !head?.failed }]"></span
-        >{{ status }} <span class="divider"></span><RetentionDialog scope="logRetentionDays" />
+        >{{ status }}
       </div>
       <ListPager
         v-model:page-size="pageSize"
@@ -439,12 +440,6 @@ footer {
 .dot.live {
   background: var(--green);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 12%, transparent);
-}
-.divider {
-  height: 12px;
-  width: 1px;
-  background: var(--line);
-  margin: 0 4px;
 }
 .close {
   display: grid;

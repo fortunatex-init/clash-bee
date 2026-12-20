@@ -7,7 +7,7 @@ import { t } from '@/lib/i18n'
 import { retentionRange, validDays, type RetentionKey } from '@/types/globalConfig'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ scope: RetentionKey; compact?: boolean }>()
+const props = defineProps<{ scope: RetentionKey }>()
 const { config } = useSubscriptionStore()
 const dialog = ref<HTMLDialogElement>()
 const busy = ref(false)
@@ -52,13 +52,12 @@ async function save() {
     v-bind="$attrs"
     class="retention-trigger"
     type="button"
-    :class="{ compact }"
     aria-haspopup="dialog"
     :aria-label="title"
     :title="title"
     @click="open"
   >
-    <Clock3 :size="15" /><span v-if="!compact">{{
+    <Clock3 :size="15" /><span>{{
       t('保留 ' + days + ' 天', 'Keep ' + days + ' days')
     }}</span>
   </button>
@@ -133,17 +132,14 @@ footer {
   gap: 9px;
 }
 .retention-trigger {
-  color: var(--quiet);
-  font-size: 12px;
+  color: var(--body);
+  font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
   justify-content: center;
-  gap: 6px;
-  border-radius: 8px;
-  padding: 5px;
-}
-.retention-trigger.compact {
-  width: 32px;
-  height: 32px;
+  gap: 7px;
+  border-radius: 10px;
+  padding: 8px 13px;
   border: 1px solid var(--line);
   background: var(--card);
 }

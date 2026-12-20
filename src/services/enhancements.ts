@@ -41,7 +41,7 @@ export interface CollectionChange {
 /** 仅当前编辑器读取详细配置。版本随原文和本类增强而变，旧窗口不得覆盖新修改。 */
 async function access<T>(
   id: string,
-  area: 'settings' | 'collections',
+  area: 'settings' | 'collections' | 'appRoutes',
   revision?: string,
   change?: unknown,
 ): Promise<T> {
@@ -78,4 +78,28 @@ export function loadCollections(id: string) {
 /** 提交后使用经校验的最新集合和过滤后的订阅投影。 */
 export function saveCollection(id: string, revision: string, change: CollectionChange) {
   return access<CollectionView>(id, 'collections', revision, change)
+}
+
+/** 面板只读取策略名称和自己管理的进程匹配项，不加载节点凭据。 */
+export interface AppRoute {
+  policy: string
+  targets: string[]
+}
+export interface AppRoutes {
+  revision: string
+  groups: string[]
+  nodes: string[]
+  routes: Record<string, AppRoute>
+  /** 仅包含已生效的精确进程规则，位置对应主规则列表。 */
+  rules: Array<{ position: number; path: boolean; target: string; policy: string; owner: string | null }>
+}
+
+/** 当前订阅的应用分流与规则编辑器共享同一版本，防止互相覆盖。 */
+export function loadAppRoutes(id: string) {
+  return access<AppRoutes>(id, 'appRoutes')
+}
+
+/** 一次提交所有进程，传入 null 仅撤下该应用的面板规则。 */
+export function saveAppRoute(id: string, revision: string, appId: string, route: AppRoute | null) {
+  return access<AppRoutes>(id, 'appRoutes', revision, { section: 'rules', kind: 'routeApp', appId, route })
 }

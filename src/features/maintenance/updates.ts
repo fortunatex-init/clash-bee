@@ -11,6 +11,10 @@ export interface Release {
 }
 
 export const updatePrompt = ref<Release>()
+/** 更新包由后端按平台选择，Windows 安装包需要用户在向导中确认。 */
+export function usesInstaller(release: Release) {
+  return release.asset?.endsWith('.exe') === true
+}
 let generation = 0
 
 /** 手动检查或修改更新偏好时丢弃还在返回途中的启动检查结果。 */
@@ -37,7 +41,11 @@ export const updating = ref(false)
 export const updateError = ref('')
 export const progress = ref(0)
 export const progressText = computed(() => {
-  if (progress.value > 100) return t('正在安装，即将重启…', 'Installing and restarting…')
+  if (progress.value > 100) {
+    return updatePrompt.value && usesInstaller(updatePrompt.value)
+      ? t('正在打开安装向导…', 'Opening setup…')
+      : t('正在安装，即将重启…', 'Installing and restarting…')
+  }
   if (progress.value === 100) return t('正在验证签名…', 'Verifying signature…')
   if (!progress.value) return t('正在准备下载…', 'Preparing download…')
   return t('正在下载', 'Downloading') + ' ' + progress.value + '%'

@@ -1,9 +1,11 @@
 //! 集合编辑只保存用户增删的条目、修改的属性和移动位置。每次解析都从当前订阅重新展开。
+mod app_routes;
 mod nested;
 mod providers;
 mod references;
 mod routing;
 use super::Result;
+pub(super) use app_routes::route_view;
 use references::{related, rewrite, verify};
 pub(super) use routing::RuleSets;
 use serde::{Deserialize, Serialize};
@@ -131,6 +133,9 @@ struct Position {
 struct Section {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     added: BTreeMap<String, Value>,
+    /// 主规则中由应用面板创建的行 ID 与应用标识。手写同名规则不受面板恢复操作影响。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    applications: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     edits: BTreeMap<String, Delta>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -292,6 +297,17 @@ impl Section {
         if !positioned.is_empty() {
             return Err(BROKEN.into());
         }
+        // 订阅刷新可能在原锚点之前插入新规则，应用分流仍应优先，其他规则保持相对顺序。
+        if !self.applications.is_empty() {
+            let priority: HashMap<_, _> = self
+                .positions
+                .iter()
+                .enumerate()
+                .filter(|(_, position)| self.applications.contains_key(&position.id))
+                .map(|(i, position)| (&position.id, i))
+                .collect();
+            rows.sort_by_key(|row| priority.get(&row.id).copied().unwrap_or(usize::MAX));
+        }
         Ok(rows)
     }
 
@@ -340,6 +356,7 @@ impl Section {
 
     /// 删除本地新增项即撤回新增。恢复云端项同时撤销该条的属性、顺序及删除标记。
     fn clear(&mut self, id: &str) {
+        self.applications.remove(id);
         self.nested.remove(id);
         self.edits.remove(id);
         self.added.remove(id);
@@ -572,6 +589,7 @@ pub(crate) fn change(data: &Value, patch: &Value, change: &Value) -> Result<Valu
     let items = &rows[key];
     let section = patch.entry(key.into()).or_default();
     match kind {
+        "routeApp" if key == "rules" => app_routes::replace(section, &rows, change)?,
         "reset" => *section = Section::default(),
         "add" => {
             let value = input(key, change, &aliases(&rows, true), None)?;
@@ -598,10 +616,15 @@ pub(crate) fn change(data: &Value, patch: &Value, change: &Value) -> Result<Valu
                         section.deleted.insert(id.into());
                     }
                 }
-                "move" => section.place(items, id, before)?,
+                "move" => {
+                    section.place(items, id, before)?;
+                    section.applications.remove(id);
+                }
                 _ => {
                     let mut value = input(key, change, &aliases(&rows, true), Some(&item.value))?;
                     if item.source == "local" {
+                        // 在规则编辑器单独改写后，该行转为普通本地规则。
+                        section.applications.remove(id);
                         section.added.insert(id.into(), value);
                     } else {
                         if MAPPINGS.contains(&key) {

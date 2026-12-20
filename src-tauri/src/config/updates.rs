@@ -218,7 +218,7 @@ pub(crate) async fn install_update(
         .await
         .map_err(|_| INSTALL)?
         .map_err(|_| INSTALL)?;
-    // Windows 由 NSIS 重新启动，其他平台通过正常退出事件保存用户状态。
+    // Windows 交给 NSIS 向导确认覆盖并选择是否启动，其他平台通过正常退出事件保存用户状态。
     #[cfg(not(windows))]
     app.request_restart();
     Ok(())

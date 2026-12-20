@@ -68,7 +68,7 @@ type Request =
   | {
       action: 'enhancement'
       id: string
-      area: 'settings' | 'collections'
+      area: 'settings' | 'collections' | 'appRoutes'
       revision?: string
       change?: unknown
     }

@@ -19,7 +19,7 @@ import { useTraffic } from '@/features/traffic/store'
 import { eventTime } from '@/features/logs/useLogHistory'
 import { t, count } from '@/lib/i18n'
 import { client } from '@/services/client'
-import { resetPrompt, beginUpdate, updating, progressText, type Release } from './updates'
+import { resetPrompt, beginUpdate, updating, progressText, usesInstaller, type Release } from './updates'
 import type { UpdateSettings } from '@/types/globalConfig'
 
 /** 确认只携带名称和本机文件指纹，订阅地址和配置不会回传前端。 */
@@ -287,6 +287,7 @@ async function submit() {
           >
           <p v-if="release.available">
             {{ !native ? t('请通过 Clash Bee 桌面端打开')
+              : installable && usesInstaller(release) ? t('下载并验证后将退出客户端，点击「覆盖安装」才会更新到原目录。', 'Clash Bee will exit after verification. Select Replace in setup to update in the same folder.')
               : installable ? t('更新完成后将自动重启 Clash Bee。', 'Clash Bee will restart after the update.')
               : t('此版本暂无适用于当前设备的更新包。', 'No update package is available for this device.') }}
           </p>

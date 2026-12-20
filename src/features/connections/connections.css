@@ -59,6 +59,7 @@
 }
 /* 列表占用剩余高度，滚动连接时概览、筛选和翻页操作始终可见。 */
 .connections {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
@@ -67,6 +68,32 @@
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   container-type: inline-size;
+}
+.route-notice {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90%;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 15px;
+  background: var(--card);
+  box-shadow: 0 4px 20px #14326c24;
+}
+.route-notice span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.route-notice button {
+  flex: none;
+  color: var(--brand);
+  font-weight: 600;
 }
 .summary {
   display: grid;
@@ -218,7 +245,25 @@ table {
   width: 86px;
 }
 .action-col {
-  width: 56px;
+  width: 82px;
+}
+
+.row-actions {
+  white-space: nowrap;
+}
+.row-actions button {
+  display: inline-flex;
+  vertical-align: middle;
+}
+.quick-route {
+  width: 29px;
+  height: 29px;
+  color: var(--quiet);
+}
+.quick-route:enabled:hover,
+.quick-route[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--brand);
 }
 th,
 td {
@@ -413,7 +458,7 @@ footer {
     width: 34px;
   }
   .action-col {
-    width: 42px;
+    width: 70px;
   }
   .route-col {
     width: 20%;

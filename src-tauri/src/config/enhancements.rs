@@ -485,7 +485,7 @@ pub(super) fn access(
 ) -> Result<Value> {
     let group = match area {
         "settings" => "advanced",
-        "collections" => "collections",
+        "collections" | "appRoutes" => "collections",
         _ => return Err(BAD.into()),
     };
     let raw = std::fs::read(storage.profile(entry.id)).map_err(|_| "无法读取订阅文件")?;
@@ -502,6 +502,9 @@ pub(super) fn access(
         revision(&raw, changes, providers)
     };
     if let Some(action) = change.as_ref() {
+        if area == "appRoutes" && (action["section"] != "rules" || action["kind"] != "routeApp") {
+            return Err(BAD.into());
+        }
         if !active || expected.as_deref() != Some(&version(&patch, &selected)?) {
             return Err(STALE.into());
         }
@@ -535,6 +538,8 @@ pub(super) fn access(
         let collections = selected.extra.get("collections").unwrap_or(&Value::Null);
         RuleSets::load(&data, collections)?.present(&mut settings)?;
         settings
+    } else if area == "appRoutes" {
+        collections::route_view(&data, &patch)?
     } else {
         collections::view(&data, &patch)?
     };

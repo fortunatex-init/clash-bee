@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Unplug,
+  Waypoints,
   X,
 } from '@lucide/vue'
 import { t } from '@/lib/i18n'
@@ -32,10 +33,12 @@ import ConnectionFlow from './ConnectionFlow.vue'
 import ConnectionHistory from './ConnectionHistory.vue'
 import RetentionDialog from '@/components/RetentionDialog.vue'
 import type { Direction } from './flow'
+import { useAppRouting } from './useAppRouting'
+import AppRoutingDialog from './AppRoutingDialog.vue'
 
 const traffic = useTraffic()
 // 两种视图共用当前快照和筛选条件，切换时不重启采样，也不写入全局配置。
-const flow = ref(false)
+const flow = ref(true)
 const history = ref(false)
 const flowDirection = ref<Direction>('both')
 const {
@@ -82,6 +85,8 @@ const status = computed(() => {
   if (paused.value) return t('已暂停', 'Paused')
   return frame.value ? t('实时更新', 'Live') : t('读取中', 'Loading')
 })
+const { app, view, busy: saving, error: routeError, undo, selectApp, load, apply, revert } =
+  useAppRouting(frame, computed(() => !history.value))
 const filters = computed(() => !!(query.value.trim() || protocol.value || route.value))
 const closeAll = computed(() => t('全部断开', 'Disconnect all'))
 const toggleLabel = computed(() => (paused.value ? t('继续刷新', 'Resume') : t('暂停刷新', 'Pause')))
@@ -114,7 +119,7 @@ function reset() {
 
 <template>
   <Teleport to="#page-actions">
-    <RetentionDialog scope="connectionRetentionDays" compact />
+    <RetentionDialog scope="connectionRetentionDays" />
     <div class="segments source-switch" role="group" :aria-label="t('连接来源', 'Connection source')">
       <button type="button" :disabled="busy" :aria-pressed="!history" @click="history = false">
         {{ t('实时', 'Live') }}
@@ -134,6 +139,17 @@ function reset() {
   </Teleport>
   <ConnectionHistory v-if="history" :flow="flow" v-model:direction="flowDirection" />
   <div v-else class="connections bee-tools">
+    <div v-if="undo || (routeError && !app)" class="route-notice" role="status">
+      <template v-if="undo">
+        <span>{{ undo.app.name }} · {{ view?.routes[undo.app.id]?.policy === 'DIRECT'
+          ? t('直连', 'Direct') : view?.routes[undo.app.id]?.policy || t('跟随规则', 'Follow rules') }}</span>
+        <button type="button" @click="revert">{{ t('撤销', 'Undo') }}</button>
+      </template>
+      <template v-else>
+        <span>{{ routeError }}</span>
+        <button type="button" @click="load">{{ t('重试', 'Retry') }}</button>
+      </template>
+    </div>
     <section class="summary panel" :aria-label="t('当前会话', 'Current session')">
       <article>
         <div><Cable :size="16" />{{ t('活动连接', 'Active connections') }}</div>
@@ -396,7 +412,17 @@ function reset() {
                   <b>{{ speed(row.up) }}</b><small>{{ bytes(row.item.upload) }}</small>
                 </td>
                 <td class="numeric elapsed">{{ duration(row.started, frame!.wallTime) }}</td>
-                <td>
+                <td class="row-actions">
+                  <button
+                    class="iconbtn quick-route"
+                    :disabled="saving || !row.app.id || !row.app.process"
+                    :title="row.app.process ? t('应用分流', 'App routing') : t('未知进程', 'Unknown process')"
+                    :aria-label="t('应用分流', 'App routing') + ' ' + row.app.name"
+                    :aria-pressed="app?.id === row.app.id"
+                    @click="selectApp(row.app.id)"
+                  >
+                    <Waypoints :size="15" />
+                  </button>
                   <button
                     class="iconbtn unplug"
                     :disabled="blocked"
@@ -426,6 +452,22 @@ function reset() {
           v-model:direction="flowDirection"
           :rows="filtered"
           :paused="paused || busy || !!error"
+          :routing="app?.id"
+          :routes="view?.routes"
+          :saving="saving"
+          @route="selectApp"
+        />
+        <AppRoutingDialog
+          v-if="app"
+          :key="app.id"
+          :app="app"
+          :rows="frame?.rows ?? []"
+          :view="view"
+          :busy="saving"
+          :error="routeError"
+          @close="selectApp()"
+          @retry="load"
+          @save="apply"
         />
         <footer v-if="frame && !flow" class="tool-row">
           <span class="tool-note"

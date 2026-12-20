@@ -1,6 +1,11 @@
 {
   "steam": {"name": "Steam", "helpers": ["steamwebhelper", "steam web helper", "steamservice"]},
-  "chatgpt": {"name": "ChatGPT", "aliases": ["openai chatgpt"], "helpers": ["codex", "codex-cli", "codex-x86_64-pc-windows-msvc", "codex-aarch64-pc-windows-msvc", "codex-x86_64-apple-darwin", "codex-aarch64-apple-darwin", "codex-x86_64-unknown-linux-musl", "codex-aarch64-unknown-linux-musl", "openai codex", "node_repl"]},
+  "chatgpt": {"name": "ChatGPT", "aliases": ["openai chatgpt"], "helpers": ["codex", "codex-cli", "codex-computer-use", "codex-x86_64-pc-windows-msvc", "codex-aarch64-pc-windows-msvc", "codex-x86_64-apple-darwin", "codex-aarch64-apple-darwin", "codex-x86_64-unknown-linux-musl", "codex-aarch64-unknown-linux-musl", "openai codex", "node_repl"]},
+  "hrasmain": {"name": "火绒应用商店", "helpers": ["HrASDaemon", "HrASInstall", "HrASOpen", "HrASUpdate", "PCASPac", "PCASHive", "火绒应用商店中心服务"], "en": "Huorong App Store"},
+  "mumunxmain": {"name": "MuMu模拟器", "aliases": ["MuMu Player"], "helpers": ["MuMuNxLauncher", "MuMuNxService", "MuMuNxUpdater", "MuMuNxHeadless", "MuMuNxSVC", "MuMuRemoteHealthd", "MuMuRemoteService", "MuMuRemoteBackend", "MuMu更新器"], "en": "MuMu Player"},
+  "pgyvisitorent": {"name": "贝锐蒲公英企业版", "aliases": ["贝锐蒲公英"], "helpers": ["PgyVisitorEntSvr", "PgyVisitorEntSafe", "PgyVisitorEntProcess"], "en": "PgyVisitor Enterprise"},
+  "mcloud": {"name": "中国移动云盘", "helpers": ["mountSpace"], "en": "China Mobile Cloud"},
+  "git": {"name": "Git", "helpers": ["git-remote-https", "git-remote-http"]},
   "wecom": {"name": "企业微信", "aliases": ["WXWork", "WeChatWork"], "helpers": ["WXWorkWeb", "wecom-agent", "WeComAgent", "WXDrive_x64", "WXDrive_x86", "WeMailNode_x64", "WeMailNode_x86", "企业微信-邮箱", "WeMail"], "en": "WeCom"},
   "wechat": {"name": "微信", "aliases": ["Weixin"], "helpers": ["WeChatAppEx", "WeChatAppExRenderer", "WeChatPlayer", "WeChatUtility", "WeChatBrowser", "WeChatOCR", "WeChatUpdate", "WeChatRenderer", "WeChatWebView", "WeChatHelper", "WeixinAppEx", "WeixinAppExRenderer", "WeixinPlayer", "WeixinUtility", "WeixinBrowser", "WeixinOCR", "WeixinUpdate", "WeixinRenderer", "WeixinWebView", "WeixinHelper"], "en": "WeChat"},
   "code": {"name": "Visual Studio Code", "aliases": ["Microsoft Visual Studio Code"]},
