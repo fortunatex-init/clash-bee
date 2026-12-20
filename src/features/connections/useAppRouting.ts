@@ -2,19 +2,21 @@ import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import { loadAppRoutes, saveAppRoute, type AppRoutes, type AppRoute } from '@/services/enhancements'
 import { t } from '@/lib/i18n'
-import type { Frame } from './snapshot'
+import type { Frame, Row } from './snapshot'
 
 /** 固定点击时能确认的进程，避免用户选策略期间又加入未经查看的新目标。 */
 export interface RoutingApp {
   id: string
   name: string
   targets: string[]
+  /** 仅历史入口固定当次筛选的应用汇总，避免展示实时出口。 */
+  historyRows?: Row[]
 }
 
-/** 按整个连接快照取同一应用的进程，搜索或筛选只影响图中显示。 */
-export function useAppRouting(frame: Ref<Frame | undefined>, enabled: Ref<boolean>) {
+/** 实时与历史仅修改当前订阅的应用规则，共用冲突校验、保存与撤销。 */
+export function useAppRouting(frame: Ref<Frame | undefined>) {
   const store = useSubscriptionStore()
-  const profile = computed(() => enabled.value ? store.activeId : null)
+  const profile = computed(() => store.activeId)
   const app = shallowRef<RoutingApp>()
   const view = shallowRef<AppRoutes>()
   const busy = ref(false)
@@ -53,15 +55,16 @@ export function useAppRouting(frame: Ref<Frame | undefined>, enabled: Ref<boolea
   }, { immediate: true })
 
   /** 路径优先，不按显示名称推测进程，未知进程仍只能查看高亮。 */
-  function selectApp(id?: string) {
+  function selectApp(id?: string, historyRows?: Row[]) {
     if (busy.value) return
     app.value = undefined
     error.value = ''
     if (!id || !profile.value) return
-    const rows = frame.value?.rows.filter((row) => row.app.id === id) ?? []
+    const rows = (historyRows ?? frame.value?.rows)?.filter((row) => row.app.id === id) ?? []
     const targets = rows.map((row) => row.item.metadata.processPath || row.app.process).filter(Boolean)
     if (!rows.length || !targets.length) return
-    app.value = { id, name: rows[0].app.name, targets: [...new Set(targets)].sort() }
+    app.value = { id, name: rows[0].app.name, targets: [...new Set(targets)].sort(),
+      historyRows: historyRows ? rows : undefined }
     if (!view.value) void load()
   }
 
@@ -80,7 +83,7 @@ export function useAppRouting(frame: Ref<Frame | undefined>, enabled: Ref<boolea
       view.value = current
       app.value = undefined
       if (!reverting) {
-        undo.value = { app: target, previous, revision: current.revision }
+        undo.value = { app: { ...target, historyRows: undefined }, previous, revision: current.revision }
         timer = setTimeout(clearUndo, 8000)
       }
     } catch (e) {

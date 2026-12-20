@@ -135,6 +135,13 @@ pub fn run_desktop(context: impl FnOnce() -> tauri::Context<tauri::Wry>) {
         journal::init();
         return development_session();
     }
+    let mut context = context();
+    // 便携版 WebView 缓存和应用配置一同放入专用子目录，不能让作用域覆盖可执行文件。
+    if let Some(path) = config::portable_dir() {
+        context.config_mut().app.app_directories_override = Some(
+            tauri::utils::config::AppDirectoriesOverride::Root(path.to_owned()),
+        );
+    }
     tauri::Builder::default()
         // 先判断单实例，重复启动不初始化日志、托盘、订阅或代理连接。
         .plugin(tauri_plugin_single_instance::init(desktop::reopen))
@@ -148,7 +155,7 @@ pub fn run_desktop(context: impl FnOnce() -> tauri::Context<tauri::Wry>) {
             desktop::desktop_update,
             desktop::desktop_status
         ])
-        .build(context())
+        .build(context)
         .expect("Clash Bee 窗口启动失败")
         .run(|_, event| {
             if let tauri::RunEvent::Exit = event {

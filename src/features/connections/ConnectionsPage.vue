@@ -86,7 +86,7 @@ const status = computed(() => {
   return frame.value ? t('实时更新', 'Live') : t('读取中', 'Loading')
 })
 const { app, view, busy: saving, error: routeError, undo, selectApp, load, apply, revert } =
-  useAppRouting(frame, computed(() => !history.value))
+  useAppRouting(frame)
 const filters = computed(() => !!(query.value.trim() || protocol.value || route.value))
 const closeAll = computed(() => t('全部断开', 'Disconnect all'))
 const toggleLabel = computed(() => (paused.value ? t('继续刷新', 'Resume') : t('暂停刷新', 'Pause')))
@@ -137,8 +137,19 @@ function reset() {
       </button>
     </div>
   </Teleport>
-  <ConnectionHistory v-if="history" :flow="flow" v-model:direction="flowDirection" />
-  <div v-else class="connections bee-tools">
+  <div class="routing-host">
+    <AppRoutingDialog
+      v-if="app"
+      :key="app.id"
+      :app="app"
+      :rows="frame?.rows ?? []"
+      :view="view"
+      :busy="saving"
+      :error="routeError"
+      @close="selectApp()"
+      @retry="load"
+      @save="apply"
+    />
     <div v-if="undo || (routeError && !app)" class="route-notice" role="status">
       <template v-if="undo">
         <span>{{ undo.app.name }} · {{ view?.routes[undo.app.id]?.policy === 'DIRECT'
@@ -150,6 +161,9 @@ function reset() {
         <button type="button" @click="load">{{ t('重试', 'Retry') }}</button>
       </template>
     </div>
+    <ConnectionHistory v-if="history" :flow="flow" v-model:direction="flowDirection"
+      :routing="app?.id" :routes="view?.routes" :saving="saving" @route="selectApp" />
+    <div v-else class="connections bee-tools">
     <section class="summary panel" :aria-label="t('当前会话', 'Current session')">
       <article>
         <div><Cable :size="16" />{{ t('活动连接', 'Active connections') }}</div>
@@ -457,18 +471,6 @@ function reset() {
           :saving="saving"
           @route="selectApp"
         />
-        <AppRoutingDialog
-          v-if="app"
-          :key="app.id"
-          :app="app"
-          :rows="frame?.rows ?? []"
-          :view="view"
-          :busy="saving"
-          :error="routeError"
-          @close="selectApp()"
-          @retry="load"
-          @save="apply"
-        />
         <footer v-if="frame && !flow" class="tool-row">
           <span class="tool-note"
             >{{ total ? start + 1 + '–' + (start + rows.length) + ' / ' : '' }}{{ total }}</span
@@ -490,6 +492,7 @@ function reset() {
       </template>
     </section>
     <ToolPrompt :key="instance" ref="prompt" />
+    </div>
   </div>
 </template>
 <style scoped src="./connections.css"></style>

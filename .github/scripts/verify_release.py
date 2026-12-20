@@ -23,8 +23,9 @@ def verify(tag):
         raise SystemExit("Published version or revision does not match the build")
 
     assets = {asset["name"]: asset for asset in release["assets"]}
-    names = [f"Clash-Bee-{tag[1:]}-{suffix}" for suffix in (
-        "windows-x64.exe", "macos-arm64.dmg", "linux-x64.AppImage", "macos-arm64.app.tar.gz"
+    names = [f"Clash-Bee-{tag[1:]}-{suffix}" for cpu in ("x64", "arm64") for suffix in (
+        f"windows-{cpu}.exe", f"windows-{cpu}-portable.zip", f"macos-{cpu}.dmg",
+        f"linux-{cpu}.AppImage", f"macos-{cpu}.app.tar.gz"
     )]
     for name in [*names, "latest.json", "SHA256SUMS.txt"]:
         asset = assets[name]

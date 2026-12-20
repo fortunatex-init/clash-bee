@@ -30,12 +30,24 @@ const saved = computed(() => props.view?.routes[props.app.id])
 watch(saved, (route) => { draft.value = route?.policy ?? '' }, { immediate: true })
 
 /** 显示所有已观察的出口，策略名不能代替当前实际出口。 */
-const live = computed(() => props.rows.filter((row) => row.app.id === props.app.id))
-const exits = computed(() => [...new Set(live.value.map((row) => row.item.chains?.[0]).filter(Boolean))]
+const observed = computed(() => props.app.historyRows ?? props.rows.filter((row) => row.app.id === props.app.id))
+const connectionCount = computed(() => observed.value.reduce((sum, row) => sum + (row.connections ?? 1), 0))
+const exits = computed(() => [...new Set(observed.value.map((row) => row.item.chains?.[0]).filter(Boolean))]
   .map((name) => policyLabel(name!)).join('、') || '—')
 
 /** 重新选择时保留暂时没有连接的已确认进程，跟随规则则整组清除。 */
-const targets = computed(() => [...new Set([...(saved.value?.targets ?? []), ...props.app.targets])])
+const targets = computed(() => {
+  const previous = saved.value?.targets ?? []
+  if (!props.app.historyRows) return [...new Set([...previous, ...props.app.targets])]
+  // 历史库仅有文件名。已有同名精确路径时，沿用路径，避免扩大到所有同名进程。
+  const known = new Set(previous.map((target) => processKey(file(target))))
+  return [...previous, ...props.app.targets.filter((name) => !known.has(processKey(name)))]
+})
+
+/** Windows 可执行文件名忽略大小写，其余进程名按原文匹配。 */
+function processKey(name: string) {
+  return /\.exe$/i.test(name) ? name.toLowerCase() : name
+}
 const changed = computed(() => draft.value !== (saved.value?.policy ?? '') ||
   (!!draft.value && targets.value.length !== saved.value?.targets.length))
 const choices = computed(() => [...new Set(['', 'DIRECT', ...(props.view?.groups ?? []), ...(props.view?.nodes ?? [])])])
@@ -95,17 +107,21 @@ function submit() {
           <span class="logo"><AppIcon :app-id="app.id" :name="app.name" /></span>
           <div>
             <b :title="app.name">{{ app.name }}</b>
-            <small>{{ t(targets.length + ' 个进程', 'Processes ' + targets.length) }} · {{ count(live.length, '连接') }}</small>
+            <small>{{ t(targets.length + ' 个进程', 'Processes ' + targets.length) }} · {{ count(connectionCount, '连接') }}</small>
           </div>
         </div>
         <div class="processes">
           <span v-for="target in targets" :key="target" :title="target">{{ file(target) }}</span>
         </div>
         <div class="routes">
-          <div><span>{{ t('当前出口', 'Current route') }}</span><b :title="exits">{{ exits }}</b></div>
+          <div><span>{{ app.historyRows ? t('历史出口', 'Historical route') : t('当前出口', 'Current route') }}</span><b :title="exits">{{ exits }}</b></div>
           <ArrowRight :size="16" />
           <div><span>{{ t('新连接', 'New connections') }}</span><b :title="policyLabel(draft)">{{ policyLabel(draft) }}</b></div>
         </div>
+        <small v-if="app.historyRows">
+          {{ t('当前订阅', 'Current profile') }} · {{ store.profile?.name }}<br />
+          {{ t('新增规则按进程名匹配，影响同名进程的新连接。历史记录不变。', 'New rules apply to future connections of all processes with the same name. History stays unchanged.') }}
+        </small>
         <p v-if="error" role="alert">{{ error }} <button type="button" @click="emit('retry')">{{ t('重试', 'Retry') }}</button></p>
         <p v-else-if="!view">{{ t('正在读取…', 'Loading…') }}</p>
         <template v-else>
@@ -198,6 +214,7 @@ h2 { font-size: 17px; font-weight: 650; }
   padding: 0 22px;
 }
 .content > :not(.options) { flex: none; }
+.content > small { margin-bottom: 10px; overflow-wrap: anywhere; }
 .identity { margin-bottom: 10px; }
 .identity b { font-size: 15px; }
 .identity div, .routes div, .options span, .processes span { min-width: 0; }

@@ -15,6 +15,8 @@ export const english: Readonly<Record<string, string>> = {
   '可用版本已变化，请重新检查更新': 'The available release changed. Check for updates again.',
   '更新包签名或版本校验失败，已停止安装': 'Invalid signature or version. Installation stopped.',
   '更新下载失败，请检查网络后重试': 'Download failed. Check your connection and retry.',
+  '请选择数据目录以外的 ZIP 文件': 'Choose a ZIP file outside the data folder.',
+  '无法保存便携版更新包': 'Could not save the portable update.',
   '无法安装更新，请检查安装目录权限和磁盘空间': 'Update failed. Check folder permissions and free space.',
   正在更新客户端: 'An update is already in progress.',
   无法生成配置预览: 'Could not generate the configuration preview.',

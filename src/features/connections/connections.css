@@ -26,6 +26,14 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.routing-host {
+  position: relative;
+  min-width: 0;
+  font-size: 13px;
+}
+.history .history-action {
+  width: 52px;
+}
 .history .time-col {
   width: 120px;
 }

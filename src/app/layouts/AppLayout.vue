@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
-import { computed } from 'vue'
-import { updatePrompt, resetPrompt, beginUpdate, updating, progress, progressText, updateError, usesInstaller } from '@/features/maintenance/updates'
+import { computed, defineAsyncComponent } from 'vue'
+import {
+  maintenance, openMaintenance, updatePrompt, resetPrompt, usesInstaller, isPortable, updateAction,
+} from '@/features/maintenance/updates'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import CoreManager from '@/features/core/CoreManager.vue'
 import { Check, Download, X, Moon, PanelLeftClose, PanelLeftOpen, Sun } from '@lucide/vue'
@@ -11,6 +13,7 @@ import { desktop } from '@/features/desktop/desktop'
 import { version as clientVersion } from '../../../package.json'
 import WindowControls from './WindowControls.vue'
 
+const MaintenanceDialog = defineAsyncComponent(() => import('@/features/maintenance/MaintenanceDialog.vue'))
 const { notice } = useNotice()
 const store = useSubscriptionStore()
 const compact = computed(() => store.config.get('sidebarCollapsed'))
@@ -87,22 +90,19 @@ const dark = computed(() => store.config.get('dark'))
         <div :key="$route.path" class="view"><slot /></div>
       </div>
     </main>
-    <aside v-if="updatePrompt" class="update-prompt" role="status">
+    <MaintenanceDialog v-if="maintenance" />
+    <aside v-if="updatePrompt && !maintenance" class="update-prompt" role="status">
       <Download :size="18" />
       <div>
         <b>{{ t('发现新版本', 'Update available') }} · {{ updatePrompt.tag }}</b>
-        <template v-if="updating">
-          <small>{{ progressText }}</small>
-          <progress :value="progress ? Math.min(100, progress) : undefined" max="100" :aria-label="progressText" />
-        </template>
-        <small v-else-if="updateError" class="update-error">{{ updateError }}</small>
+        <small v-if="isPortable(updatePrompt)">{{ t('便携版 · 下载后手动解压更新', 'Portable · extract manually after download') }}</small>
         <small v-else>{{ updatePrompt.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}
           · {{ usesInstaller(updatePrompt) ? t('下载后确认覆盖安装', 'Confirm in setup after download') : t('安装后自动重启', 'Restarts after installation') }}</small>
       </div>
-      <button v-if="!updating" type="button" class="download" @click="beginUpdate(updatePrompt)">
-        {{ updateError ? t('重试', 'Retry') : t('立即更新', 'Update now') }}
+      <button type="button" class="download" @click="openMaintenance('update', updatePrompt)">
+        {{ updateAction(updatePrompt) }}
       </button>
-      <button v-if="!updating" type="button" :aria-label="t('关闭', 'Close')" @click="resetPrompt">
+      <button type="button" :aria-label="t('关闭', 'Close')" @click="resetPrompt">
         <X :size="16" />
       </button>
     </aside>
@@ -131,8 +131,6 @@ const dark = computed(() => store.config.get('dark'))
 }
 .update-prompt > svg { color: var(--brand); }
 .update-prompt > div { max-width: 325px; }
-.update-prompt .update-error { color: #dc455b; }
-.update-prompt progress { display: block; width: 235px; height: 6px; margin-top: 6px; accent-color: var(--brand); }
 .download { background: var(--brand); color: white; font-weight: 600; border-radius: 9px; padding: 8px 12px; }
 .update-prompt b { display: block; max-width: 34vw; overflow-wrap: anywhere; }
 .update-prompt small { font-size: 12px; color: var(--quiet); }

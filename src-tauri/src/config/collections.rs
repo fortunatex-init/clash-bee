@@ -429,6 +429,15 @@ fn aliases(rows: &Rows, inverse: bool) -> Aliases {
 
 /// 只向合并副本应用差异。未出现的集合不能自动补为空数组，避免改变订阅含义。
 pub(crate) fn apply(data: &mut Value, patch: &Value) -> Result<()> {
+    apply_with_rule_sources(data, patch, |_| {})
+}
+
+/// 按生效顺序报告本地新增、修改或移动的主规则下标。来源不写入内核配置。
+pub(super) fn apply_with_rule_sources(
+    data: &mut Value,
+    patch: &Value,
+    mut on_local: impl FnMut(usize),
+) -> Result<()> {
     let patch = parse(patch)?;
     if patch.is_empty() {
         return Ok(());
@@ -447,6 +456,9 @@ pub(crate) fn apply(data: &mut Value, patch: &Value) -> Result<()> {
             if mapping {
                 providers::insert(&mut map, key, &data[key], item)?;
             } else {
+                if key == "rules" && item.source != "cloud" {
+                    on_local(list.len());
+                }
                 list.push(item.value);
             }
         }
@@ -804,6 +816,10 @@ mod tests {
         }
         assert!(!patch.to_string().contains("MATCH,DIRECT"));
         let fresh = json!({"rules":["DOMAIN,n,N","DOMAIN,a,A","DOMAIN,a,A","DOMAIN,b,B","DOMAIN,z,Z","MATCH,DIRECT"]});
+        // 订阅更新插入新规则、删除重复项后，来源仍须对应生效列表里的准确位置。
+        let mut local = Vec::new();
+        apply_with_rule_sources(&mut fresh.clone(), &patch, |index| local.push(index)).unwrap();
+        assert_eq!(local, [1, 2, 3]);
         assert_eq!(
             merged(&fresh, &patch)["rules"],
             json!([

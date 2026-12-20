@@ -20,9 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15, ubuntu-24.04]
+        os: [windows-2025, windows-11-arm, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
     env:
-      RUSTUP_TOOLCHAIN: stable
+      RUSTUP_TOOLCHAIN: ${{ matrix.os == 'windows-11-arm' && 'stable-aarch64-pc-windows-msvc' || 'stable' }}
       # 减小临时 runner 上的编译产物，保留调试断言和测试隔离。
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -53,8 +53,9 @@ jobs:
             librsvg2-dev libxdo-dev libx11-dev libxcb1-dev
 
       - name: Prepare native Rust toolchain
+        shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV
       - uses: ./.github/actions/rust-cache
         with:
@@ -63,7 +64,7 @@ jobs:
 
       # Tauri 的 beforeBuildCommand 会执行 vue-tsc 和 Vite，build.rs 校验 Mihomo 与 GEO。
       - name: Build native desktop application
-        run: pnpm run tauri build --debug --no-bundle -- --locked
+        run: node node_modules/@tauri-apps/cli/tauri.js build --debug --no-bundle -- --locked
 
       # --no-bundle 跳过 Windows 打包钩子，单独检查服务构建与签名流程。
       - name: Build Windows TUN service and sign the debug pair
@@ -78,6 +79,9 @@ jobs:
             suffix='.exe'
             test -s src-tauri/target/debug/ClashBeeService.exe
             test -s src-tauri/target/debug/ClashBeeService.sig
+            platform=windows-x64
+            if [[ "$RUNNER_ARCH" == ARM64 ]]; then platform=windows-arm64; fi
+            python .github/scripts/windows_portable.py src-tauri/target/debug "$platform" "$RUNNER_TEMP/portable-test.zip"
           fi
           for name in clash-bee mihomo; do
             binary="src-tauri/target/debug/${name}${suffix}"

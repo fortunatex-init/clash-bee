@@ -105,7 +105,8 @@
 .rule {
   display: grid;
   align-items: center;
-  grid-template-columns: 9% 24% minmax(0, 1fr) 24%;
+  grid-template-columns: 7% 22% minmax(0, 1fr) 20% minmax(102px, 12%);
+  overflow-wrap: anywhere;
   color: var(--body);
   min-height: 57px;
   border-bottom: 1px solid var(--divider);
@@ -134,7 +135,7 @@
   color: var(--quiet);
   font-variant-numeric: tabular-nums;
 }
-.rule span:last-child {
+.rule span:nth-last-child(-n + 2) {
   text-align: center;
 }
 .proxied,

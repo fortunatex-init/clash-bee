@@ -10,6 +10,7 @@ import {
   LoaderCircle,
   RefreshCw,
   Search,
+  Waypoints,
 } from '@lucide/vue'
 import { defaultPageSize } from '@/types/globalConfig'
 import { t } from '@/lib/i18n'
@@ -22,6 +23,7 @@ import { details, duration, endpoint, route as classify, type Connection, type R
 import ListPager from '@/components/ListPager.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ConnectionFlow from './ConnectionFlow.vue'
+import type { AppRoute } from '@/services/enhancements'
 import type { Direction } from './flow'
 
 /** 明细返回单条连接，图表返回同一进程、出口和目标的汇总。 */
@@ -45,9 +47,17 @@ interface Result {
   rows: RecordItem[]
   failed: boolean
 }
-const props = defineProps<{ flow: boolean }>()
+const props = defineProps<{
+  flow: boolean
+  routing?: string
+  routes?: Record<string, AppRoute>
+  saving: boolean
+}>()
+const emit = defineEmits<{ route: [id: string | undefined, rows: Row[]] }>()
+const preparing = ref(false)
 const direction = defineModel<Direction>('direction', { required: true })
-const { config } = useSubscriptionStore()
+const store = useSubscriptionStore()
+const { config } = store
 const retention = computed(() => config.get('connectionRetentionDays'))
 const clock = ref(Date.now())
 const dates = computed(() => recentDays(clock.value, retention.value))
@@ -70,8 +80,8 @@ let version = 0
 let timer: number | undefined
 
 /** 不计算伪实时速率。流向图复用现有布局，宽度单位改为累计字节。 */
-const rows = computed(() =>
-  (data.value?.rows ?? []).map((value, index) => {
+function project(records: RecordItem[]) {
+  return records.map((value, index) => {
     const { metadata: m, started, seen, product } = value
     const item: Connection = {
       ...value,
@@ -90,20 +100,16 @@ const rows = computed(() =>
       down: value.download,
       up: value.upload,
     } satisfies Row & { seen: number }
-  }),
-)
+  })
+}
+const rows = computed(() => project(data.value?.rows ?? []))
 const observed = computed(() => t('最后观测', 'Last observed'))
 
-/** 搜索、日期变更与视图切换使旧响应失效。翻页不让新连接挤走旧记录。 */
-async function load(next = 1, delayed = false) {
-  const token = ++version
-  window.clearTimeout(timer)
-  loading.value = true
-  error.value = ''
-  expanded.value = ''
+/** 分流与当前列表使用相同的时间范围、筛选条件和翻页快照。 */
+function currentFilter(next: number) {
   const period = dates.value.find((d) => d.date === date.value)
   const keyword = query.value.trim()
-  const filter = {
+  return {
     query: keyword,
     protocol: protocol.value,
     route: route.value,
@@ -115,6 +121,36 @@ async function load(next = 1, delayed = false) {
     page: next,
     flow: props.flow,
   }
+}
+
+/** 点击列表时才跨页取进程和出口，切换视图、筛选条件或订阅后忽略过期响应。 */
+async function routeFromList(id: string) {
+  if (preparing.value || props.saving) return
+  const token = version
+  const profile = store.activeId
+  preparing.value = true
+  try {
+    const filter = { ...currentFilter(1), flow: true, routing: true }
+    const result = await client<Result>({ action: 'connectionHistory', filter })
+    if (token !== version || profile !== store.activeId) return
+    const matches = project(result.rows).filter((row) => row.app.id === id)
+    if (matches.length) emit('route', id, matches)
+    else error.value = t('记录已变化，请刷新后重试。', 'Records changed. Refresh and retry.')
+  } catch (e) {
+    if (token === version) error.value = e instanceof Error ? e.message : t('无法读取连接历史', 'Unable to read connection history.')
+  } finally {
+    preparing.value = false
+  }
+}
+
+/** 搜索、日期变更与视图切换使旧响应失效。翻页不让新连接挤走旧记录。 */
+async function load(next = 1, delayed = false) {
+  const token = ++version
+  window.clearTimeout(timer)
+  loading.value = true
+  error.value = ''
+  expanded.value = ''
+  const filter = currentFilter(next)
   data.value = undefined
   async function fetchHistory() {
     try {
@@ -271,7 +307,8 @@ onScopeDispose(() => {
           }}
         </p>
       </div>
-      <ConnectionFlow v-else-if="flow" :rows="rows" v-model:direction="direction" history paused />
+      <ConnectionFlow v-else-if="flow" :rows="rows" v-model:direction="direction" history paused
+        :routing="routing" :routes="routes" :saving="saving" @route="emit('route', $event, rows)" />
       <template v-else>
         <div class="scroll" ref="list">
           <table>
@@ -281,6 +318,7 @@ onScopeDispose(() => {
               <col class="rate-col" />
               <col class="rate-col" />
               <col class="time-col" />
+              <col class="history-action" />
             </colgroup>
             <thead>
               <tr>
@@ -289,6 +327,7 @@ onScopeDispose(() => {
                 <th class="numeric">{{ t('累计下载', 'Received') }}</th>
                 <th class="numeric">{{ t('累计上传', 'Sent') }}</th>
                 <th>{{ observed }}</th>
+                <th :aria-label="t('应用分流', 'App routing')"></th>
               </tr>
             </thead>
             <tbody v-for="row in rows" :key="row.item.id" :class="{ marked: expanded === row.item.id }">
@@ -323,9 +362,17 @@ onScopeDispose(() => {
                     eventTime(row.seen).slice(0, 10)
                   }}</small>
                 </td>
+                <td class="row-actions">
+                  <button class="iconbtn quick-route" :disabled="saving || preparing || !row.app.id || !row.app.process"
+                    :title="row.app.process ? t('应用分流', 'App routing') : t('未知进程', 'Unknown process')"
+                    :aria-label="t('应用分流', 'App routing') + ' ' + row.app.name"
+                    :aria-pressed="routing === row.app.id" @click="routeFromList(row.app.id)">
+                    <Waypoints :size="15" />
+                  </button>
+                </td>
               </tr>
               <tr v-if="expanded === row.item.id">
-                <td class="detail" colspan="5">
+                <td class="detail" colspan="6">
                   <dl>
                     <div v-for="[label, text] in details(row)" :key="label">
                       <dt>{{ label }}</dt>

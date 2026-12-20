@@ -133,6 +133,25 @@ fn filters_and_groups_all_pages() {
     .unwrap();
     assert_eq!(flow["targets"], 2);
     assert_eq!(flow["total"], 65);
+    let routing = query(
+        local,
+        Filter {
+            flow: true,
+            routing: true,
+            snapshot,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let apps = routing["rows"].as_array().unwrap();
+    assert!(apps.iter().all(|row| row["metadata"]["host"] == ""));
+    assert_eq!(
+        apps.iter()
+            .map(|row| row["count"].as_i64().unwrap())
+            .sum::<i64>(),
+        65
+    );
     assert_eq!(flow["rows"].as_array().unwrap().len(), 2);
     assert_eq!(flow["download"], 65 * 13);
     assert_eq!(flow["upload"], 65 * 7);

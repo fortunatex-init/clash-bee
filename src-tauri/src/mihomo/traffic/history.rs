@@ -298,6 +298,8 @@ pub(crate) struct Filter {
     page: u32,
     snapshot: Option<i64>,
     flow: bool,
+    /// 历史列表打开分流时跨页汇总进程与出口，无需返回每个目标域名。
+    routing: bool,
     /// 品牌别名由界面统一解析，只作为参数参与查询。
     aliases: Vec<String>,
 }
@@ -388,7 +390,12 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         };
     let offset = (i64::from(f.page.saturating_sub(1)) * PAGE).min((total - 1).max(0) / PAGE * PAGE);
     // 仅插入固定 SQL 片段和已约束的数值。列表分页，图表读取全部命中路径。
-    let sql = if f.flow {
+    let sql = if f.flow && f.routing {
+        format!(
+            "SELECT process,product,'',node,sum(received),sum(sent),count(*),app_id{predicate}
+            GROUP BY process,product,node,app_id"
+        )
+    } else if f.flow {
         format!(
             "SELECT process,product,host,node,sum(received),sum(sent),count(*),app_id{predicate}
             GROUP BY process,product,host,node,app_id"

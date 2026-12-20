@@ -104,9 +104,9 @@ watch(graph, ({ nodes }) => {
   if (!nodes.some((n) => n.id === hover.value)) hover.value = ''
 })
 
-/** 仅实时、有进程信息的应用支持分流；历史、出口和目标仍只固定路径。 */
+/** 实时和历史应用共用入口，未知进程、出口和目标只固定路径。 */
 function editable(node: FlowNode) {
-  return !props.history && node.column === 'app' && !!node.appId && !!node.processes?.size
+  return node.column === 'app' && !!node.appId && !!node.processes?.size
 }
 
 /** 面板关闭时解除对应的路径高亮，保留单独选中的出口和目标。 */
@@ -121,7 +121,7 @@ function toggle(node?: FlowNode) {
   const id = node?.id ?? ''
   pinned.value = pinned.value === id ? '' : id
   hover.value = ''
-  if (!props.history) emit('route', node && editable(node) && pinned.value ? node.appId : undefined)
+  emit('route', node && editable(node) && pinned.value ? node.appId : undefined)
 }
 
 /** 长域名优先保留末两段以方便辨认，分段仅用于省略显示，不参与流量归并。 */

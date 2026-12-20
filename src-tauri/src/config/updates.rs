@@ -31,6 +31,7 @@ pub(super) fn settings(automatic: Option<bool>, channel: Option<Channel>) -> Res
         "automatic": s.auto_check_updates.unwrap_or(true),
         "channel": s.update_channel,
         "current": CURRENT,
+        "portable": portable_dir().is_some(),
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH
     }))
@@ -42,14 +43,23 @@ fn parse_tag(tag: &str) -> Result<Version> {
 }
 
 /// 文件名与发布流程保持一致。macOS 更新使用应用归档，不能直接安装 DMG。
-fn package(tag: &str, os: &str, arch: &str) -> Option<String> {
-    let suffix = match (os, arch) {
-        ("windows", "x86_64") => "windows-x64.exe",
-        ("macos", "aarch64") => "macos-arm64.app.tar.gz",
-        ("linux", "x86_64") => "linux-x64.AppImage",
+fn package(tag: &str, os: &str, arch: &str, portable: bool) -> Option<String> {
+    let cpu = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
         _ => return None,
     };
-    Some(format!("Clash-Bee-{}-{suffix}", tag.strip_prefix('v')?))
+    let suffix = match (os, portable) {
+        ("windows", true) => "-portable.zip",
+        ("windows", false) => ".exe",
+        ("macos", false) => ".app.tar.gz",
+        ("linux", false) => ".AppImage",
+        _ => return None,
+    };
+    Some(format!(
+        "Clash-Bee-{}-{os}-{cpu}{suffix}",
+        tag.strip_prefix('v')?
+    ))
 }
 
 /// 同时识别 GitHub 的预发行标记和 SemVer 后缀，跳过草稿及无效标签。
@@ -82,8 +92,13 @@ fn describe(data: &Value, channel: Channel) -> Result<Value> {
                 .any(|a| a["name"] == name && a["state"] == "uploaded")
         })
     };
-    let asset = package(tag, std::env::consts::OS, std::env::consts::ARCH)
-        .filter(|name| has_file(name) && has_file("latest.json"));
+    let asset = package(
+        tag,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        portable_dir().is_some(),
+    )
+    .filter(|name| has_file(name) && has_file("latest.json"));
     Ok(
         json!({"tag":tag,"prerelease":preview,"available":next.cmp_precedence(&now).is_gt(),"asset":asset}),
     )
@@ -144,13 +159,25 @@ fn target(view: &Value, tag: &str) -> Result<String> {
     ))
 }
 
+/// 便携 ZIP 只允许另存为，不能把下载内容写到正在使用的配置目录或当作安装器启动。
+fn save_portable(output: &Path, root: &Path, bytes: &[u8]) -> Result<()> {
+    if output.starts_with(root)
+        || !output
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
+    {
+        return Err("请选择数据目录以外的 ZIP 文件".into());
+    }
+    replace(output, bytes).map_err(|_| "无法保存便携版更新包".into())
+}
+
 /// 仅本地主窗口可调用，启动检查本身不会下载或执行安装包。每次只允许一次安装。
 #[tauri::command]
 pub(crate) async fn install_update(
     app: tauri::AppHandle,
     tag: String,
     progress: tauri::ipc::Channel<u8>,
-) -> Result<()> {
+) -> Result<&'static str> {
     static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = INSTALLING.try_lock().map_err(|_| "正在更新客户端")?;
     if !crate::desktop::accepted(&app) {
@@ -162,7 +189,7 @@ pub(crate) async fn install_update(
     let expected = target(&view, &tag)?;
     let endpoint = format!("https://github.com/{OFFICIAL}/releases/download/{tag}/latest.json");
     let handle = app.clone();
-    let updater = app
+    let mut builder = app
         .updater_builder()
         .endpoints(vec![endpoint.parse().map_err(|_| INVALID)?])
         .map_err(|_| INVALID)?
@@ -175,9 +202,11 @@ pub(crate) async fn install_update(
         .on_before_exit(move || {
             crate::shutdown_desktop();
             handle.cleanup_before_exit();
-        })
-        .build()
-        .map_err(|_| INSTALL)?;
+        });
+    if portable_dir().is_some() {
+        builder = builder.target(format!("windows-{}-portable", std::env::consts::ARCH));
+    }
+    let updater = builder.build().map_err(|_| INSTALL)?;
     let update = updater
         .check()
         .await
@@ -186,6 +215,25 @@ pub(crate) async fn install_update(
     if update.download_url.as_str() != expected || format!("v{}", update.version) != tag {
         return Err(VERIFY.into());
     }
+
+    // 选择路径后才下载。取消不退出客户端，也不改动磁盘上已有的 ZIP。
+    let portable_output = if let Some(root) = portable_dir() {
+        let name = view["asset"].as_str().ok_or(CHANGED)?.to_owned();
+        let path = tauri::async_runtime::spawn_blocking(move || {
+            rfd::FileDialog::new()
+                .add_filter("ZIP", &["zip"])
+                .set_file_name(name)
+                .save_file()
+        })
+        .await
+        .map_err(|_| DOWNLOAD)?;
+        let Some(path) = path else {
+            return Ok("cancelled");
+        };
+        Some((root, path))
+    } else {
+        None
+    };
 
     // 每个百分比最多通知一次。100 表示已下载，签名验证完成后才允许进入安装阶段。
     let mut received = 0u64;
@@ -214,6 +262,12 @@ pub(crate) async fn install_update(
             _ => VERIFY,
         })?;
     let _ = progress.send(101);
+    if let Some((root, path)) = portable_output {
+        tauri::async_runtime::spawn_blocking(move || save_portable(&path, root, &bytes))
+            .await
+            .map_err(|_| DOWNLOAD)??;
+        return Ok("saved");
+    }
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|_| INSTALL)?
@@ -221,7 +275,7 @@ pub(crate) async fn install_update(
     // Windows 交给 NSIS 向导确认覆盖并选择是否启动，其他平台通过正常退出事件保存用户状态。
     #[cfg(not(windows))]
     app.request_restart();
-    Ok(())
+    Ok("installing")
 }
 
 #[cfg(test)]
@@ -338,16 +392,31 @@ mod tests {
         let tag = "v99.0.0-rc.3";
         for (os, arch, suffix) in [
             ("windows", "x86_64", "windows-x64.exe"),
+            ("windows", "aarch64", "windows-arm64.exe"),
             ("macos", "aarch64", "macos-arm64.app.tar.gz"),
+            ("macos", "x86_64", "macos-x64.app.tar.gz"),
             ("linux", "x86_64", "linux-x64.AppImage"),
+            ("linux", "aarch64", "linux-arm64.AppImage"),
         ] {
             assert_eq!(
-                package(tag, os, arch).unwrap(),
+                package(tag, os, arch, false).unwrap(),
                 format!("Clash-Bee-99.0.0-rc.3-{suffix}")
             );
         }
-        assert!(package(tag, "macos", "x86_64").is_none());
-        let Some(file) = package(tag, std::env::consts::OS, std::env::consts::ARCH) else {
+        assert!(package(tag, "windows", "x86", false).is_none());
+        assert!(package(tag, "macos", "x86_64", true).is_none());
+        for (arch, cpu) in [("aarch64", "arm64"), ("x86_64", "x64")] {
+            assert_eq!(
+                package(tag, "windows", arch, true).unwrap(),
+                format!("Clash-Bee-99.0.0-rc.3-windows-{cpu}-portable.zip")
+            );
+        }
+        let Some(file) = package(
+            tag,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            portable_dir().is_some(),
+        ) else {
             return;
         };
         let mut data = json!([{"tag_name":tag,"draft":false,"prerelease":true,"assets":[
@@ -363,5 +432,20 @@ mod tests {
         );
         assert!(target(&view, "v0.0.0").is_err());
         assert!(target(&json!({"tag":tag,"asset":file,"available":false}), tag).is_err());
+    }
+
+    /// 不启动安装器，保存到用户选择的位置时保留同目录下已有的配置。
+    #[test]
+    fn portable_download_only_writes_a_zip_outside_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("settings.yml"), "keep").unwrap();
+        assert!(save_portable(&root.join("data.zip"), &root, b"zip").is_err());
+        assert!(save_portable(&dir.path().join("client.exe"), &root, b"zip").is_err());
+        let zip = dir.path().join("portable.zip");
+        save_portable(&zip, &root, b"archive").unwrap();
+        assert_eq!(fs::read(zip).unwrap(), b"archive");
+        assert_eq!(fs::read(root.join("settings.yml")).unwrap(), b"keep");
     }
 }

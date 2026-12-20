@@ -369,6 +369,31 @@ struct Storage {
     local: PathBuf,
 }
 
+/// 只认 Windows 客户端同目录的便携标记，不从工作目录、命令行或标记内容读取路径。
+#[cfg(windows)]
+fn portable_data(executable: &Path) -> Option<PathBuf> {
+    let folder = executable.parent()?;
+    folder
+        .join("ClashBee.portable")
+        .is_file()
+        .then(|| folder.join("data"))
+}
+
+/// 进程启动时固定模式，运行期间即使移动标记，存储和更新也不会切换到另一个版本。
+pub(crate) fn portable_dir() -> Option<&'static Path> {
+    #[cfg(windows)]
+    {
+        static ROOT: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| portable_data(&path))
+        });
+        ROOT.as_deref()
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 /// 日志使用与应用相同的数据根目录和隔离机制，不能由界面指定保存路径。
 pub(crate) fn log_paths() -> Result<(PathBuf, PathBuf)> {
     let storage = Storage::open()?;
@@ -402,8 +427,14 @@ impl Storage {
         STORAGE.clone()
     }
 
-    /// 桌面配置统一存放在本机应用数据目录。
+    /// 便携版与安装版使用独立目录，两者的 YAML 和 SQLite 内部结构一致。
     fn system() -> Result<Self> {
+        if let Some(local) = portable_dir() {
+            return Ok(Self {
+                settings: local.join("settings.yml"),
+                local: local.to_owned(),
+            });
+        }
         let app: Value = serde_json::from_str(include_str!("../../tauri.conf.json"))
             .map_err(|_| "应用标识不可用")?;
         let id = app["identifier"].as_str().ok_or("应用标识为空")?;
@@ -531,8 +562,15 @@ fn profile_view(entry: &Entry, raw: &[u8], selection: &Value) -> Result<Value> {
         subscriptions::parse(raw)?
     } else {
         let mut data = document_json(raw)?;
-        collections::apply(&mut data, &selection["collections"])?;
-        subscriptions::parse_edited(data)?
+        let mut local = Vec::new();
+        collections::apply_with_rule_sources(&mut data, &selection["collections"], |index| {
+            local.push(index)
+        })?;
+        let mut projected = subscriptions::parse_edited(data)?;
+        for index in local {
+            projected["rules"][index]["local"] = Value::Bool(true);
+        }
+        projected
     };
     view["id"] = json!(entry.id);
     view["name"] = json!(entry.name);
@@ -1617,6 +1655,18 @@ mod tests {
         );
     }
 
+    /// 标记缺失时保持安装版行为，标记中的任意内容不能把配置重定向到其他位置。
+    #[cfg(windows)]
+    #[test]
+    fn portable_storage_uses_executable_folder_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("clash-bee.exe");
+        assert!(portable_data(&exe).is_none());
+        fs::write(dir.path().join("ClashBee.portable"), "../elsewhere").unwrap();
+        assert_eq!(portable_data(&exe), Some(dir.path().join("data")));
+        assert!(!dir.path().join("data").exists());
+    }
+
     /// 应用面板与主规则共享持久化和版本保护，界面不接收节点密码或其他订阅规则。
     #[test]
     fn app_routes_round_trip_without_leaking_or_rewriting_profile() {
@@ -1641,6 +1691,10 @@ mod tests {
             "route":{"policy":"DIRECT","targets":[r"C:\Program Files\Work\wx.exe","web.exe"]}});
         let saved = run(request.clone()).unwrap();
         assert_eq!(saved["view"]["rules"][0]["owner"], "brand:wecom");
+        let projected = &saved["profile"]["rules"];
+        assert_eq!(projected[0]["local"], true);
+        assert_eq!(projected[1]["local"], true);
+        assert!(projected[2].get("local").is_none());
         assert_eq!(saved["view"]["rules"][2]["policy"], "node");
         assert_eq!(run(load.clone()).unwrap()["view"], saved["view"]);
         let editor = run(json!({"action":"enhancement","area":"collections","id":id})).unwrap();

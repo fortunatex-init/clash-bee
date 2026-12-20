@@ -45,6 +45,8 @@ export function validDays(value: unknown): value is number {
 export interface UpdateSettings {
   channel: 'stable' | 'preview'
   current: string
+  /** 由程序目录的便携标记决定，不能由设置界面切换。 */
+  portable: boolean
   automatic: boolean
   platform: string
   arch: string

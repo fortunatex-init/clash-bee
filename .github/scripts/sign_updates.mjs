@@ -44,7 +44,12 @@ function sign(suffix) {
 
 const platforms = {
   'windows-x86_64': sign('windows-x64.exe'),
+  'windows-aarch64': sign('windows-arm64.exe'),
+  'windows-x86_64-portable': sign('windows-x64-portable.zip'),
+  'windows-aarch64-portable': sign('windows-arm64-portable.zip'),
   'darwin-aarch64': sign('macos-arm64.app.tar.gz'),
+  'darwin-x86_64': sign('macos-x64.app.tar.gz'),
   'linux-x86_64': sign('linux-x64.AppImage'),
+  'linux-aarch64': sign('linux-arm64.AppImage'),
 }
 writeFileSync('out/latest.json', JSON.stringify({ version, platforms }, null, 2) + '\n')

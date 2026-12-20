@@ -79,7 +79,7 @@ watch(
     <div ref="table" class="rules" role="table" :aria-label="t('分流规则')">
       <div class="rule label" role="row">
         <span
-          v-for="column in [t('顺序'), t('类型'), t('匹配内容'), t('策略')]"
+          v-for="column in [t('顺序'), t('类型'), t('匹配内容'), t('策略'), t('来源', 'Source')]"
           :key="column"
           role="columnheader"
           >{{ column }}</span
@@ -91,6 +91,9 @@ watch(
         <strong role="cell">{{ rule.pattern }}</strong>
         <span role="cell" :class="['DIRECT', '直连'].includes(rule.policy) ? 'direct' : 'proxied'">{{
           rule.policy
+        }}</span>
+        <span role="cell" class="origin" :class="{ local: rule.local }">{{
+          rule.local ? t('本地增强', 'Local override') : t('配置文件', 'Config file')
         }}</span>
       </div>
     </div>
@@ -122,6 +125,17 @@ watch(
   overflow-y: auto;
   flex: 1;
   scrollbar-width: thin;
+}
+.origin {
+  justify-self: center;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.origin.local {
+  color: var(--brand);
+  background: var(--tint);
+  border-radius: 6px;
+  padding: 3px 7px;
 }
 .rule.label {
   position: sticky;

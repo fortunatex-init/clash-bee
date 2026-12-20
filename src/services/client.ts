@@ -51,6 +51,8 @@ type Request =
         page: number
         snapshot?: number
         flow: boolean
+        /** 仅分流弹窗需要跨页汇总进程和历史出口。 */
+        routing?: boolean
       }
     }
   | { action: 'historyRetention'; scope: 'connection' | 'log'; days: number }
@@ -180,7 +182,7 @@ export async function installUpdate(tag: string, report: (progress: number) => v
   const progress = new Channel<number>()
   progress.onmessage = report
   try {
-    await invoke('install_update', { tag, progress })
+    return await invoke<'cancelled' | 'saved' | 'installing'>('install_update', { tag, progress })
   } catch (reason) {
     throw new Error(typeof reason === 'string' ? clientError(reason) : t('本机操作失败'))
   }

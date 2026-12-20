@@ -38,6 +38,8 @@ export interface ProxyGroup {
 
 /** 筛选保留云端顺序和策略名称。 */
 export interface Rule {
+  /** 仅本地新增、修改或移动过的生效规则带此标记。 */
+  local?: boolean
   type: string
   pattern: string
   policy: string
