@@ -187,6 +187,17 @@ struct Entry {
     custom_minutes: Option<u32>,
 }
 
+impl Entry {
+    /// 链接按需读取，分享、编辑和后续刷新始终指向同一份受保护的地址。
+    fn address(&self) -> Result<String> {
+        if self.protected_url.is_empty() {
+            return Err("本地文件没有订阅链接".into());
+        }
+        String::from_utf8(secret::transform(&self.protected_url, false)?)
+            .map_err(|_| "无法读取订阅链接".into())
+    }
+}
+
 /// 前端可操作的命令固定，不允许通过命令读写任意文件。
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -268,9 +279,15 @@ pub enum Request {
     Activate {
         id: Uuid,
     },
-    /// 原始链接只供主动打开的分享窗口使用，不放入常规订阅快照。
+    /// 原始链接只供主动打开的分享或修改窗口使用，不放入常规订阅快照。
     ShareLink {
         id: Uuid,
+    },
+    /// 仅替换指定订阅的下次更新地址，旧地址用于识别过期编辑。
+    UpdateAddress {
+        id: Uuid,
+        original: String,
+        address: String,
     },
     /// 桌面端的导出目标由原生文件保存对话框提供，前端不传任意磁盘路径。
     ExportYaml {
@@ -1014,14 +1031,35 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             save(&index, &entries)?;
             return Ok(Value::Null);
         }
-        Request::ShareLink { id } => {
-            let item = known(id)?;
-            if item.protected_url.is_empty() {
-                return Err("本地文件没有订阅链接".into());
+        Request::ShareLink { id } => return Ok(Value::String(known(id)?.address()?)),
+        Request::UpdateAddress {
+            id,
+            original,
+            address,
+        } => {
+            let current = known(id)?.address()?;
+            if current != original {
+                return Err("订阅地址已变更，请重新打开后再修改".into());
             }
-            let url = String::from_utf8(secret::transform(&item.protected_url, false)?)
-                .map_err(|_| "无法读取订阅链接")?;
-            return Ok(Value::String(url));
+            let address = address.trim();
+            if current == address {
+                return Ok(Value::Null);
+            }
+            subscriptions::parse_address(address)?;
+            // 与导入时按链接复用订阅的逻辑一致，不合并或覆盖另一个订阅的增强项。
+            if entries
+                .iter()
+                .any(|e| e.id != id && e.address().is_ok_and(|url| url == address))
+            {
+                return Err("此地址已用于其他订阅".into());
+            }
+            let item = entries
+                .iter_mut()
+                .find(|e| e.id == id)
+                .ok_or("订阅不存在")?;
+            item.protected_url = secret::transform(address.as_bytes(), true)?;
+            save(&index, &entries)?;
+            return Ok(Value::Null);
         }
         Request::ExportYaml { id } => {
             let entry = known(id)?;
@@ -1146,11 +1184,9 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             let file = matches!(&request, Request::ImportFile { .. });
             let (id, source, name, activate) = match request {
                 Request::Import { address, name } => {
-                    let existing = entries.iter().find(|e| {
-                        !e.protected_url.is_empty()
-                            && secret::transform(&e.protected_url, false)
-                                .is_ok_and(|s| s == address.as_bytes())
-                    });
+                    let existing = entries
+                        .iter()
+                        .find(|e| e.address().is_ok_and(|url| url == address));
                     (
                         existing.map_or_else(Uuid::new_v4, |e| e.id),
                         address,
@@ -1163,10 +1199,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                     if entry.protected_url.is_empty() {
                         return Err("本地配置不支持在线更新".into());
                     }
-                    let address =
-                        String::from_utf8(secret::transform(&entry.protected_url, false)?)
-                            .map_err(|_| "无法读取订阅链接")?;
-                    (id, address, entry.name.clone(), false)
+                    (id, entry.address()?, entry.name.clone(), false)
                 }
                 Request::ImportFile { content, name } => (Uuid::new_v4(), content, name, true),
                 _ => unreachable!(),
@@ -1518,6 +1551,90 @@ mod tests {
         assert_eq!(fs::read(raw).unwrap(), original);
         assert!(!patch.exists());
     }
+
+    /// 修改地址只替换链接，保留原始配置、增强、更新时间与计划，不在订阅快照中暴露链接。
+    #[test]
+    fn address_edit_is_scoped_and_preserves_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage {
+            settings: dir.path().join("settings.yml"),
+            local: dir.path().join("data"),
+        };
+        let run = |request| execute_in(&storage, request);
+        let import = |name: &str| {
+            let snapshot = run(Request::ImportFile {
+                name: name.into(),
+                content: "proxies: [{name: node, type: ss}]\nmode: rule\n".into(),
+            })
+            .unwrap();
+            Uuid::parse_str(snapshot["settings"]["activeProfile"].as_str().unwrap()).unwrap()
+        };
+        let file = import("Local");
+        let other = import("B");
+        let id = import("A");
+        let old = "https://example.test/a";
+        let existing = "https://example.test/b";
+        let new = "https://new.example.test/subscribe?token=fake%2Fvalue&x=2";
+        let index = storage.local.join("subscriptions.yml");
+        let mut entries: Vec<Entry> = read(&index).unwrap();
+        for (key, url) in [(id, old), (other, existing)] {
+            let entry = entries.iter_mut().find(|e| e.id == key).unwrap();
+            entry.protected_url = secret::transform(url.as_bytes(), true).unwrap();
+            entry.server_minutes = Some(60);
+            entry.custom_minutes = Some(90);
+        }
+        save(&index, &entries).unwrap();
+        run(Request::Selection {
+            id,
+            change: SelectionChange::Field {
+                key: "mtu".into(),
+                value: json!(1400),
+            },
+        })
+        .unwrap();
+        let edit = |id: Uuid, original: &str, address: &str| {
+            run(serde_json::from_value(json!({
+                "action":"updateAddress", "id":id, "original":original, "address":address
+            }))
+            .unwrap())
+        };
+        let view = || {
+            storage
+                .view(
+                    &storage.read_settings().unwrap(),
+                    &read::<Vec<Entry>>(&index).unwrap(),
+                )
+                .unwrap()
+        };
+        let contents = || {
+            [
+                storage.profile(id),
+                storage.selection(id),
+                storage.settings.clone(),
+            ]
+            .map(|p| fs::read(p).unwrap())
+        };
+        let before = (view(), contents());
+        let untouched = fs::read(&index).unwrap();
+        assert!(edit(file, "", new).is_err());
+        for invalid in [
+            "",
+            "http://",
+            "ftp://example.test",
+            "https://bad host",
+            existing,
+        ] {
+            assert!(edit(id, old, invalid).is_err());
+        }
+        assert_eq!(fs::read(&index).unwrap(), untouched);
+        assert_eq!(edit(id, old, &format!("  {new} ")).unwrap(), Value::Null);
+        assert!(edit(id, old, old).is_err());
+        assert_eq!(run(Request::ShareLink { id }).unwrap(), new);
+        assert_eq!(run(Request::ShareLink { id: other }).unwrap(), existing);
+        assert_eq!((view(), contents()), before);
+        assert!(!view().to_string().contains("example.test"));
+    }
+
     /// 编辑和删除只作用于指定订阅。无效编辑、过期编辑与删除非当前项都不影响其他配置。
     #[test]
     fn yaml_edit_and_delete_are_scoped() {

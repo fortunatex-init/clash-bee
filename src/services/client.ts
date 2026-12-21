@@ -89,6 +89,7 @@ type Request =
   | { action: 'delay'; id: string; names: string[]; group?: string }
   | ImportRequest
   | { action: 'schedule'; id: string; minutes: number | null }
+  | { action: 'updateAddress'; id: string; original: string; address: string }
   | { action: 'refresh' | 'activate' | 'delete' | 'readYaml' | 'shareLink' | 'exportYaml'; id: string }
   | { action: 'saveYaml'; id: string; original: string; content: string }
   | { action: 'preference'; key: BooleanPreference; value: boolean }

@@ -20,12 +20,26 @@ fn usage(header: &str) -> Value {
     json!({"used":used,"total":number("total").filter(|v| *v>0),"expire":number("expire").filter(|v| *v>0)})
 }
 
-/// 下载完整 YAML，不跟随配置中的远端资源，不把含链接的底层错误返回界面。
-pub fn download(address: &str) -> Result<(Vec<u8>, Value, String, Option<u32>), String> {
-    let url = Url::parse(address.trim()).map_err(|_| "订阅地址格式不正确")?;
+/// 下载和修改地址共用校验。解析时不联网，保存时仍使用原字符串，避免改写签名参数。
+pub(crate) fn parse_address(address: &str) -> Result<Url, String> {
+    let address = address.trim();
+    if address.chars().any(char::is_whitespace)
+        || !address
+            .split_once("://")
+            .is_some_and(|(_, rest)| !rest.is_empty() && !rest.starts_with(['/', '?', '#', '\\']))
+    {
+        return Err("订阅地址格式不正确".into());
+    }
+    let url = Url::parse(address).map_err(|_| "订阅地址格式不正确")?;
     if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
         return Err("请提供 HTTP 或 HTTPS 订阅地址".into());
     }
+    Ok(url)
+}
+
+/// 下载完整 YAML，不跟随配置中的远端资源，不把含链接的底层错误返回界面。
+pub fn download(address: &str) -> Result<(Vec<u8>, Value, String, Option<u32>), String> {
+    let url = parse_address(address)?;
     let hostname = url.host_str().unwrap_or_default().to_owned();
     let client = Client::builder()
         .user_agent("clash.meta")

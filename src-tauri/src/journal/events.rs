@@ -34,6 +34,7 @@ impl Command {
                 C::SaveYaml { .. } => ("保存订阅 YAML", "Save profile YAML"),
                 C::ExportYaml { .. } => ("导出订阅文件", "Export profile"),
                 C::Refresh { .. } => ("更新订阅", "Update profile"),
+                C::UpdateAddress { .. } => ("修改订阅地址", "Change subscription URL"),
                 C::Schedule { .. } => ("修改订阅更新周期", "Change profile update interval"),
                 C::Activate { .. } => ("切换订阅", "Switch profile"),
                 C::Delete { .. } => ("删除订阅", "Delete profile"),

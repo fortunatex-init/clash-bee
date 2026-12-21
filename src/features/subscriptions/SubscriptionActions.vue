@@ -4,6 +4,7 @@ import { computed, nextTick, ref } from 'vue'
 import {
   CheckCircle2,
   Clock3,
+  Link2,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -117,7 +118,7 @@ function edit() {
 }
 
 /** 使用右键或更多菜单锁定的订阅，不依赖当前激活的卡片。 */
-function fileAction(mode: 'edit' | 'delete' | 'share') {
+function fileAction(mode: 'edit' | 'delete' | 'share' | 'address') {
   menu.value?.hidePopover()
   if (target.value) void files.value?.open(mode, target.value)
 }
@@ -135,12 +136,21 @@ defineExpose({ open, configure })
     @keydown.up.prevent="move(-1)"
   >
     <template v-if="target">
-      <button role="menuitem" :disabled="target.id === store.activeId" @click="run('activate')">
-        <CheckCircle2 />{{ target.id === store.activeId ? t('使用中') : t('切换到此订阅') }}
+      <!-- 菜单锁定当前右键的订阅，避免多份订阅时点错。 -->
+      <p class="menu-name" :title="target.name">{{ target.name }}</p>
+      <button
+        v-if="target.id !== store.activeId"
+        role="menuitem"
+        @click="run('activate')"
+      >
+        <CheckCircle2 />{{ t('切换到此订阅') }}
       </button>
+      <hr v-if="target.id !== store.activeId" />
       <template v-if="target.source === 'url'">
         <button role="menuitem" @click="run('refresh')"><RefreshCw />{{ t('立即更新') }}</button>
         <button role="menuitem" @click="configure(target)"><Settings2 />{{ t('自动更新设置') }}</button>
+        <button role="menuitem" @click="fileAction('address')"><Link2 />{{ t('修改订阅地址') }}</button>
+        <hr />
       </template>
       <button role="menuitem" @click="preview">
         <FileSearch />{{ t('配置预览', 'Configuration preview') }}
@@ -237,6 +247,16 @@ footer,
   align-items: center;
   gap: 9px;
 }
+.menu-name {
+  margin: 4px 12px 6px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--quiet);
+  font-size: 12px;
+  font-weight: 600;
+}
 .subscription-menu button {
   width: 100%;
   padding: 9px 12px;
@@ -260,10 +280,6 @@ footer,
 .subscription-menu .remove,
 .subscription-menu .remove:enabled:is(:hover, :focus-visible) {
   color: #e15161;
-}
-.subscription-menu button:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 .schedule-dialog {
   margin: auto;

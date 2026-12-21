@@ -6,7 +6,7 @@ import {
 } from '@/features/maintenance/updates'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import CoreManager from '@/features/core/CoreManager.vue'
-import { Check, Download, X, Moon, PanelLeftClose, PanelLeftOpen, Sun } from '@lucide/vue'
+import { Check, Download, Menu, Moon, Sun, X } from '@lucide/vue'
 import { pages } from '@/app/router'
 import { useNotice } from '@/composables/useNotice'
 import { desktop } from '@/features/desktop/desktop'
@@ -23,15 +23,28 @@ const dark = computed(() => store.config.get('dark'))
 <template>
   <div class="shell" :class="{ dark, compact, desktop }">
     <aside id="main-sidebar" class="navpane">
-      <button
-        class="brand"
-        :aria-label="t('Clash Bee 概览') + ' v' + clientVersion"
-        :title="'Clash Bee v' + clientVersion"
-        @click="$router.push('/')"
-      >
-        <img src="/bee.svg" width="37" height="37" alt="" />
-        <span>Clash Bee<small>v{{ clientVersion }}</small></span>
-      </button>
+      <!-- 侧栏开关放在品牌名右侧，位于导航项上方。 -->
+      <div class="brand-row">
+        <button
+          class="brand"
+          :aria-label="t('Clash Bee 概览') + ' v' + clientVersion"
+          :title="'Clash Bee v' + clientVersion"
+          @click="$router.push('/')"
+        >
+          <img src="/bee.svg" width="37" height="37" alt="" />
+          <span>Clash Bee<small>v{{ clientVersion }}</small></span>
+        </button>
+        <button
+          class="iconbtn fold"
+          aria-controls="main-sidebar"
+          :aria-expanded="!compact"
+          :aria-label="t(compact ? '展开侧栏' : '收起侧栏')"
+          :title="t(compact ? '展开侧栏' : '收起侧栏')"
+          @click="store.config.set('sidebarCollapsed', !compact)"
+        >
+          <Menu :size="20" aria-hidden="true" />
+        </button>
+      </div>
       <nav :aria-label="t('主导航')">
         <button
           v-for="page in pages"
@@ -57,16 +70,6 @@ const dark = computed(() => store.config.get('dark'))
         <!-- Tauri 的 deep 拖动区域自动排除内部按钮，标题文字和留白均可拖动、双击。 -->
         <header class="topbar" :data-tauri-drag-region="desktop ? 'deep' : undefined">
           <div class="headline">
-            <button
-              class="iconbtn fold"
-              aria-controls="main-sidebar"
-              :aria-expanded="!compact"
-              :aria-label="t(compact ? '展开侧栏' : '收起侧栏')"
-              :title="t(compact ? '展开侧栏' : '收起侧栏')"
-              @click="store.config.set('sidebarCollapsed', !compact)"
-            >
-              <component :is="compact ? PanelLeftOpen : PanelLeftClose" :size="22" aria-hidden="true" />
-            </button>
             <h1>{{ t(String($route.meta.title ?? '')) }}</h1>
           </div>
           <div class="actions">

@@ -123,6 +123,18 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     }
   }
 
+  /** 只更新索引中的地址，不将链接放入快照，也不切换订阅或重载内核。 */
+  async function updateAddress(id: string, original: string, address: string) {
+    if (busy.value) throw new Error(t('正在处理订阅，请稍后再试'))
+    busy.value = true
+    try {
+      await client({ action: 'updateAddress', id, original, address })
+      notify(t('订阅地址已保存'))
+    } finally {
+      busy.value = false
+    }
+  }
+
   /** 保留用户的显式选择，后续下载只更新服务端的推荐值。 */
   async function setSchedule(id: string, minutes: number | null) {
     await client({ action: 'schedule', id, minutes })
@@ -333,6 +345,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     canFollow,
     follow,
     importSubscription,
+    updateAddress,
     readYaml,
     changeProfile,
     chooseNode,

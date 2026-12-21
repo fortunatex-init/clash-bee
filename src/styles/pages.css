@@ -313,9 +313,16 @@
   }
   .compact .navpane nav button,
   .compact .navpane .brand,
+  .compact .brand-row,
   .compact .version {
     justify-content: center;
     padding-inline: 0;
+  }
+  .compact .brand-row {
+    flex-direction: column;
+    gap: 4px;
+    height: auto;
+    padding-block: 14px 8px;
   }
   .compact .navpane nav span,
   .compact .brand span,
@@ -390,6 +397,7 @@
   }
   .navpane nav button,
   .brand,
+  .brand-row,
   .version {
     justify-content: center;
     padding-inline: 0;
