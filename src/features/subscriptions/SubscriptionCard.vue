@@ -173,8 +173,8 @@ const rows = computed(() =>
           <button
             v-if="!summary && row.online"
             class="schedule"
-            :title="t('自动更新设置')"
-            :aria-label="t('自动更新设置')"
+            :title="t('订阅设置')"
+            :aria-label="t('订阅设置')"
             @click="actions?.configure(row.profile)"
           >
             <Clock3 :size="13" />{{ row.period ? row.period + ' ' + t('分钟') : t('自动更新关闭') }}

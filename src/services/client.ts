@@ -90,6 +90,15 @@ type Request =
   | ImportRequest
   | { action: 'schedule'; id: string; minutes: number | null }
   | { action: 'updateAddress'; id: string; original: string; address: string }
+  | {
+      action: 'updateProfile'
+      id: string
+      name?: string
+      original?: string
+      address?: string
+      /** null 表示恢复跟随订阅。 */
+      minutes?: number | null
+    }
   | { action: 'refresh' | 'activate' | 'delete' | 'readYaml' | 'shareLink' | 'exportYaml'; id: string }
   | { action: 'saveYaml'; id: string; original: string; content: string }
   | { action: 'preference'; key: BooleanPreference; value: boolean }

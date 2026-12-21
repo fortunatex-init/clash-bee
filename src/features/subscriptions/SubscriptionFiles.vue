@@ -23,7 +23,6 @@ import { useSubscriptionStore } from './store'
 
 const store = useSubscriptionStore()
 const actions = {
-  address: { title: '修改订阅地址', icon: Link2 },
   edit: { title: '编辑本地 YAML', icon: FileCode2 },
   share: { title: '分享订阅', icon: Share2 },
   delete: { title: '删除订阅', icon: Trash2 },
@@ -45,10 +44,8 @@ const message = ref('')
 const error = ref('')
 const pending = ref(false)
 const submitting = ref(false)
-const addressInput = ref<HTMLInputElement>()
 const canSave = computed(() => {
   if (pending.value || submitting.value) return false
-  if (mode.value === 'address') return !!original.value && !!link.value.trim() && link.value.trim() !== original.value
   if (mode.value === 'edit') return !!original.value && content.value !== original.value
   return mode.value === 'delete'
 })
@@ -79,7 +76,7 @@ async function open(action: keyof typeof actions, row: Subscription) {
   profile.value = row
   mode.value = action
   tab.value = row.source === 'file' ? 'file' : 'link'
-  pending.value = action === 'edit' || action === 'address' || (action === 'share' && row.source === 'url')
+  pending.value = action === 'edit' || (action === 'share' && row.source === 'url')
   await nextTick()
   dialog.value?.showModal()
   if (!pending.value) return
@@ -94,14 +91,6 @@ async function open(action: keyof typeof actions, row: Subscription) {
       const url = await client<string>({ action: 'shareLink', id: row.id })
       if (current !== session) return
       link.value = url
-      if (action === 'address') {
-        original.value = url
-        await nextTick()
-        if (current === session) {
-          addressInput.value?.focus()
-          addressInput.value?.select()
-        }
-      }
     }
   } catch (e) {
     if (current === session) error.value = e instanceof Error ? e.message : t('读取失败')
@@ -117,8 +106,7 @@ async function commit() {
   submitting.value = true
   error.value = ''
   try {
-    if (mode.value === 'address') await store.updateAddress(row.id, original.value, link.value.trim())
-    else if (mode.value === 'delete') await store.changeProfile({ action: 'delete', id: row.id })
+    if (mode.value === 'delete') await store.changeProfile({ action: 'delete', id: row.id })
     else
       await store.changeProfile({
         action: 'saveYaml',
@@ -218,32 +206,6 @@ defineExpose({ open })
           }}
         </p>
       </template>
-      <template v-else-if="mode === 'address'">
-        <template v-if="original">
-          <label for="profile-update-url">{{ t('订阅链接') }}</label>
-          <div class="link-line address-line">
-            <input
-              id="profile-update-url"
-              ref="addressInput"
-              v-model="link"
-              :type="visible ? 'text' : 'password'"
-              :readonly="submitting"
-              :placeholder="t('请粘贴订阅链接')"
-              autocomplete="off"
-              autocorrect="off"
-              autocapitalize="off"
-              spellcheck="false"
-              @input="error = ''"
-              @keydown.enter.prevent="commit"
-            />
-            <button type="button" class="iconbtn" :aria-label="visible ? t('隐藏链接') : t('显示链接')"
-              @click="visible = !visible">
-              <component :is="visible ? EyeOff : Eye" :size="17" />
-            </button>
-          </div>
-          <p class="note">{{ t('下次更新将使用新地址，当前配置和本地增强保持不变。') }}</p>
-        </template>
-      </template>
       <template v-else-if="mode === 'edit'">
         <p class="note">
           {{
@@ -322,10 +284,10 @@ defineExpose({ open })
           t('取消')
         }}</Button>
         <Button
-          :class="{ danger: mode === 'delete', 'save-address': mode === 'address' }"
+          :class="{ danger: mode === 'delete' }"
           :disabled="!canSave"
           @click="commit"
-          >{{ mode === 'delete' ? t('确认删除') : mode === 'address' ? t('保存地址') : t('保存配置') }}</Button
+          >{{ mode === 'delete' ? t('确认删除') : t('保存配置') }}</Button
         >
       </footer>
     </template>
@@ -415,19 +377,6 @@ input {
 .export,
 .qr {
   margin: 20px 0;
-}
-.address-line {
-  margin: 7px 0 12px;
-}
-.address-line input {
-  padding: 9px 12px;
-}
-.file-dialog footer button.save-address {
-  color: #fff;
-  background: var(--ocean-blue);
-}
-.save-address:enabled:hover {
-  filter: brightness(1.08);
 }
 .qr {
   display: grid;

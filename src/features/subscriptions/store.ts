@@ -123,24 +123,27 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     }
   }
 
-  /** 只更新索引中的地址，不将链接放入快照，也不切换订阅或重载内核。 */
-  async function updateAddress(id: string, original: string, address: string) {
+  /** 只提交本次改过的名称、地址或周期。链接不进入快照，也不切换订阅或重载内核。 */
+  async function updateProfile(change: {
+    id: string
+    name?: string
+    original?: string
+    address?: string
+    minutes?: number | null
+  }) {
     if (busy.value) throw new Error(t('正在处理订阅，请稍后再试'))
     busy.value = true
     try {
-      await client({ action: 'updateAddress', id, original, address })
-      notify(t('订阅地址已保存'))
+      await client({ action: 'updateProfile', ...change })
+      const target = profiles.value.find((item) => item.id === change.id)
+      if (target) {
+        if (change.name !== undefined) target.name = change.name
+        if (change.minutes !== undefined) target.customMinutes = change.minutes
+      }
+      notify(t('订阅设置已保存'))
     } finally {
       busy.value = false
     }
-  }
-
-  /** 保留用户的显式选择，后续下载只更新服务端的推荐值。 */
-  async function setSchedule(id: string, minutes: number | null) {
-    await client({ action: 'schedule', id, minutes })
-    const target = profiles.value.find((item) => item.id === id)
-    if (target) target.customMinutes = minutes
-    notify(t('自动更新设置已保存'))
   }
 
   /** 切换时不复制其他订阅的增强项。 */
@@ -338,14 +341,13 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     config,
     acceptEnhancement,
     load,
-    setSchedule,
     read,
     isLocal,
     setLocal,
     canFollow,
     follow,
     importSubscription,
-    updateAddress,
+    updateProfile,
     readYaml,
     changeProfile,
     chooseNode,

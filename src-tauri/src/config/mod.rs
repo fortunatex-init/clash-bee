@@ -198,6 +198,14 @@ impl Entry {
     }
 }
 
+/// 区分「没有传周期」和「传了 null」。serde 会把外层 Option 的 null 直接当成缺失。
+fn present_minutes<'de, D>(deserializer: D) -> std::result::Result<Option<Option<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<u32>::deserialize(deserializer)?))
+}
+
 /// 前端可操作的命令固定，不允许通过命令读写任意文件。
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -288,6 +296,19 @@ pub enum Request {
         id: Uuid,
         original: String,
         address: String,
+    },
+    /// 一次保存订阅名称、更新地址或自动更新中实际改过的项。省略的字段保持原值。
+    UpdateProfile {
+        id: Uuid,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        original: Option<String>,
+        #[serde(default)]
+        address: Option<String>,
+        /// 缺省表示不改周期。字段存在时，null 恢复跟随，0 关闭，正数是自定义分钟。
+        #[serde(default, deserialize_with = "present_minutes")]
+        minutes: Option<Option<u32>>,
     },
     /// 桌面端的导出目标由原生文件保存对话框提供，前端不传任意磁盘路径。
     ExportYaml {
@@ -1061,6 +1082,82 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             save(&index, &entries)?;
             return Ok(Value::Null);
         }
+        Request::UpdateProfile {
+            id,
+            name,
+            original,
+            address,
+            minutes,
+        } => {
+            let (online, current_name, current_minutes, current_address) = {
+                let entry = known(id)?;
+                let online = !entry.protected_url.is_empty();
+                let current_address = if online { Some(entry.address()?) } else { None };
+                (
+                    online,
+                    entry.name.clone(),
+                    entry.custom_minutes,
+                    current_address,
+                )
+            };
+            // 本地文件没有更新源，拒绝附带地址或周期，避免把名称保存和无效字段混在一次写入里。
+            if !online && (address.is_some() || minutes.is_some()) {
+                return Err("本地文件没有订阅链接".into());
+            }
+            let next_name = match name {
+                Some(name) => {
+                    let name = name.trim();
+                    if name.is_empty() {
+                        return Err("请填写订阅名称".into());
+                    }
+                    (name != current_name).then(|| name.to_owned())
+                }
+                None => None,
+            };
+            let next_url = if let Some(address) = address {
+                let current = current_address.ok_or("本地文件没有订阅链接")?;
+                if current != original.unwrap_or_default() {
+                    return Err("订阅地址已变更，请重新打开后再修改".into());
+                }
+                let address = address.trim();
+                if address == current {
+                    None
+                } else {
+                    subscriptions::parse_address(address)?;
+                    if entries
+                        .iter()
+                        .any(|e| e.id != id && e.address().is_ok_and(|url| url == address))
+                    {
+                        return Err("此地址已用于其他订阅".into());
+                    }
+                    Some(secret::transform(address.as_bytes(), true)?)
+                }
+            } else {
+                None
+            };
+            let next_minutes = match minutes {
+                Some(minutes) if minutes != current_minutes => Some(minutes),
+                _ => None,
+            };
+            if next_name.is_none() && next_url.is_none() && next_minutes.is_none() {
+                return Ok(Value::Null);
+            }
+            let item = entries
+                .iter_mut()
+                .find(|e| e.id == id)
+                .ok_or("订阅不存在")?;
+            if let Some(name) = next_name {
+                item.name = name;
+            }
+            if let Some(url) = next_url {
+                item.protected_url = url;
+            }
+            if let Some(minutes) = next_minutes {
+                item.custom_minutes = minutes;
+            }
+            save(&index, &entries)?;
+            return Ok(Value::Null);
+        }
         Request::ExportYaml { id } => {
             let entry = known(id)?;
             let name = entry
@@ -1633,6 +1730,84 @@ mod tests {
         assert_eq!(run(Request::ShareLink { id: other }).unwrap(), existing);
         assert_eq!((view(), contents()), before);
         assert!(!view().to_string().contains("example.test"));
+    }
+
+    /// 名称、地址和周期可以分别提交。无效或过期的地址不会连带改掉名称，本地文件也不能写入更新项。
+    #[test]
+    fn profile_settings_change_only_submitted_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage {
+            settings: dir.path().join("settings.yml"),
+            local: dir.path().join("data"),
+        };
+        let run = |request| execute_in(&storage, request);
+        let import = |name: &str| {
+            let snapshot = run(Request::ImportFile {
+                name: name.into(),
+                content: "proxies: [{name: node, type: ss}]\nmode: rule\n".into(),
+            })
+            .unwrap();
+            Uuid::parse_str(snapshot["settings"]["activeProfile"].as_str().unwrap()).unwrap()
+        };
+        let file = import("Local");
+        let id = import("A");
+        let old = "https://example.test/a";
+        let index = storage.local.join("subscriptions.yml");
+        let mut entries: Vec<Entry> = read(&index).unwrap();
+        let entry = entries.iter_mut().find(|e| e.id == id).unwrap();
+        entry.protected_url = secret::transform(old.as_bytes(), true).unwrap();
+        entry.server_minutes = Some(60);
+        entry.custom_minutes = Some(90);
+        save(&index, &entries).unwrap();
+        let profile_bytes = fs::read(storage.profile(id)).unwrap();
+        let edit = |value: Value| run(serde_json::from_value(value).unwrap());
+        assert!(edit(json!({"action":"updateProfile","id":file,"name":"  "})).is_err());
+        assert!(edit(json!({"action":"updateProfile","id":file,"minutes":15})).is_err());
+        assert!(
+            edit(json!({
+                "action":"updateProfile","id":id,"name":"Alpha","original":"https://stale","address":"https://other.example.test/a"
+            }))
+            .is_err()
+        );
+        let unchanged = fs::read(&index).unwrap();
+        assert_eq!(
+            edit(json!({"action":"updateProfile","id":id,"name":"  Alpha  "})).unwrap(),
+            Value::Null
+        );
+        assert_eq!(run(Request::ShareLink { id }).unwrap(), old);
+        let named = read::<Vec<Entry>>(&index).unwrap();
+        let named = named.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(named.name, "Alpha");
+        assert_eq!(named.custom_minutes, Some(90));
+        let renamed = "https://new.example.test/subscribe?token=fake";
+        assert_eq!(
+            edit(json!({
+                "action":"updateProfile","id":id,"original":old,"address":format!("  {renamed} "),
+                "minutes":null
+            }))
+            .unwrap(),
+            Value::Null
+        );
+        assert_eq!(run(Request::ShareLink { id }).unwrap(), renamed);
+        let updated = read::<Vec<Entry>>(&index).unwrap();
+        let updated = updated.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(updated.name, "Alpha");
+        assert_eq!(updated.custom_minutes, None);
+        assert_eq!(fs::read(storage.profile(id)).unwrap(), profile_bytes);
+        assert_ne!(fs::read(&index).unwrap(), unchanged);
+        assert_eq!(
+            edit(json!({"action":"updateProfile","id":file,"name":"本机配置"})).unwrap(),
+            Value::Null
+        );
+        let rows = read::<Vec<Entry>>(&index).unwrap();
+        assert_eq!(rows.iter().find(|e| e.id == file).unwrap().name, "本机配置");
+        assert!(
+            rows.iter()
+                .find(|e| e.id == file)
+                .unwrap()
+                .protected_url
+                .is_empty()
+        );
     }
 
     /// 编辑和删除只作用于指定订阅。无效编辑、过期编辑与删除非当前项都不影响其他配置。

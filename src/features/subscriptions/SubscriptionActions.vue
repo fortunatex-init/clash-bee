@@ -3,8 +3,8 @@ import { t } from '@/lib/i18n'
 import { computed, nextTick, ref } from 'vue'
 import {
   CheckCircle2,
-  Clock3,
-  Link2,
+  Eye,
+  EyeOff,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -16,6 +16,7 @@ import {
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
+import { client } from '@/services/client'
 import type { Subscription } from '@/types/subscription'
 import { useSubscriptionStore } from './store'
 import SubscriptionFiles from './SubscriptionFiles.vue'
@@ -39,6 +40,25 @@ const minutes = ref<number | string>('')
 const follow = ref(true)
 const saving = ref(false)
 const error = ref('')
+const name = ref('')
+const link = ref('')
+const original = ref('')
+const visible = ref(false)
+const pending = ref(false)
+let session = 0
+const draftMinutes = computed(() => {
+  if (follow.value) return null
+  return enabled.value ? Number(minutes.value) : 0
+})
+const nameChanged = computed(
+  () => !!name.value.trim() && name.value.trim() !== target.value?.name,
+)
+const addressChanged = computed(
+  () => !!original.value && link.value.trim() !== original.value,
+)
+const scheduleChanged = computed(
+  () => target.value?.source === 'url' && draftMinutes.value !== target.value.customMinutes,
+)
 
 /** 右键、键盘和更多按钮定位同一菜单。在视口边界处优先向左或向上展开。 */
 async function open(event: MouseEvent | KeyboardEvent, profile: Subscription) {
@@ -65,15 +85,41 @@ function move(step: number) {
   items[(index + step + items.length) % items.length].focus()
 }
 
-/** 以下次更新使用的实际设置初始化弹窗，取消时保留原始状态。 */
-function configure(profile: Subscription) {
+/** 关闭窗口时丢掉链接，过期的读取结果不再填回输入框。 */
+function clearSecret() {
+  session++
+  link.value = ''
+  original.value = ''
+  visible.value = false
+  pending.value = false
+}
+
+/** 打开同一份订阅的名称、地址和自动更新。地址按需读取，取消不写回。 */
+async function configure(profile: Subscription) {
   menu.value?.hidePopover()
+  clearSecret()
+  const current = session
   id.value = profile.id
+  name.value = profile.name
   follow.value = profile.customMinutes === null
   enabled.value = !!(profile.customMinutes ?? profile.serverMinutes)
   minutes.value = profile.customMinutes || profile.serverMinutes || ''
   error.value = ''
+  pending.value = profile.source === 'url'
   dialog.value?.showModal()
+  await nextTick()
+  dialog.value?.querySelector<HTMLInputElement>('#profile-name')?.focus()
+  if (profile.source !== 'url') return
+  try {
+    const url = await client<string>({ action: 'shareLink', id: profile.id })
+    if (current !== session) return
+    link.value = url
+    original.value = url
+  } catch (e) {
+    if (current === session) error.value = e instanceof Error ? e.message : t('读取失败')
+  } finally {
+    if (current === session) pending.value = false
+  }
 }
 
 /** 取消本地间隔，交由后续的服务商响应决定更新频率。 */
@@ -84,20 +130,45 @@ function reset() {
   error.value = ''
 }
 
-/** 仅保存当前订阅的更新策略，订阅文件保持原样。 */
+/** 只提交名称、地址、周期里真正变化的项。地址未改时不把链接再发给后端。 */
 async function save() {
-  if (!target.value || saving.value) return
-  const interval = follow.value ? null : enabled.value ? Number(minutes.value) : 0
-  if (enabled.value && interval !== null && (!Number.isSafeInteger(interval) || interval < 1)) {
+  const profile = target.value
+  if (!profile || saving.value || pending.value) return
+  const nextName = name.value.trim()
+  if (!nextName) {
+    error.value = t('请填写订阅名称')
+    return
+  }
+  const nextAddress = link.value.trim()
+  if (addressChanged.value && !nextAddress) {
+    error.value = t('请粘贴订阅链接')
+    return
+  }
+  const interval = draftMinutes.value
+  if (
+    profile.source === 'url' &&
+    enabled.value &&
+    interval !== null &&
+    (!Number.isSafeInteger(interval) || interval < 1)
+  ) {
     error.value = t('请输入正整数分钟数')
+    return
+  }
+  if (!nameChanged.value && !addressChanged.value && !scheduleChanged.value) {
+    dialog.value?.close()
     return
   }
   saving.value = true
   try {
-    await store.setSchedule(target.value.id, interval)
+    await store.updateProfile({
+      id: profile.id,
+      ...(nameChanged.value ? { name: nextName } : {}),
+      ...(addressChanged.value ? { original: original.value, address: nextAddress } : {}),
+      ...(scheduleChanged.value ? { minutes: interval } : {}),
+    })
     dialog.value?.close()
-  } catch {
-    error.value = t('保存失败，请重试')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : t('保存失败，请重试')
   } finally {
     saving.value = false
   }
@@ -118,7 +189,7 @@ function edit() {
 }
 
 /** 使用右键或更多菜单锁定的订阅，不依赖当前激活的卡片。 */
-function fileAction(mode: 'edit' | 'delete' | 'share' | 'address') {
+function fileAction(mode: 'edit' | 'delete' | 'share') {
   menu.value?.hidePopover()
   if (target.value) void files.value?.open(mode, target.value)
 }
@@ -148,10 +219,9 @@ defineExpose({ open, configure })
       <hr v-if="target.id !== store.activeId" />
       <template v-if="target.source === 'url'">
         <button role="menuitem" @click="run('refresh')"><RefreshCw />{{ t('立即更新') }}</button>
-        <button role="menuitem" @click="configure(target)"><Settings2 />{{ t('自动更新设置') }}</button>
-        <button role="menuitem" @click="fileAction('address')"><Link2 />{{ t('修改订阅地址') }}</button>
         <hr />
       </template>
+      <button role="menuitem" @click="configure(target)"><Settings2 />{{ t('订阅设置') }}</button>
       <button role="menuitem" @click="preview">
         <FileSearch />{{ t('配置预览', 'Configuration preview') }}
       </button>
@@ -165,54 +235,102 @@ defineExpose({ open, configure })
   </div>
   <SubscriptionFiles ref="files" />
   <ConfigPreview v-if="previewId" :id="previewId" standalone @close="previewId = ''" />
-  <dialog ref="dialog" aria-labelledby="schedule-heading" class="schedule-dialog">
+  <dialog
+    ref="dialog"
+    aria-labelledby="settings-heading"
+    class="schedule-dialog"
+    @close="clearSecret"
+    @cancel="saving && $event.preventDefault()"
+  >
     <form v-if="target" @submit.prevent="save">
       <header>
-        <Clock3 :size="21" />
-        <h2 id="schedule-heading">{{ t('自动更新设置') }}</h2>
+        <Settings2 :size="21" />
+        <h2 id="settings-heading">{{ t('订阅设置') }}</h2>
         <button type="button" class="iconbtn" :aria-label="t('关闭窗口')" @click="dialog?.close()">
           <X :size="19" />
         </button>
       </header>
-      <p class="target-name">{{ target.name }}</p>
-      <label for="auto-enabled"
-        >{{ t('自动更新') }}
-        <Switch
-          id="auto-enabled"
-          v-model="enabled"
-          :aria-label="t('自动更新')"
-          @update:model-value="edit"
+      <label class="stack" for="profile-name"
+        >{{ t('订阅名称') }}
+        <input
+          id="profile-name"
+          v-model="name"
+          autocomplete="off"
+          :readonly="saving"
+          @input="error = ''"
         />
       </label>
-      <label for="auto-interval"
-        >{{ t('自动更新间隔') }}
-        <span class="interval"
-          ><input
-            id="auto-interval"
-            type="number"
-            step="1"
-            min="1"
-            :disabled="!enabled"
-            :required="enabled"
-            v-model="minutes"
-            @input="edit"
-          />{{ t('分钟') }}</span
-        >
-      </label>
-      <div class="server">
-        <span
-          >{{ follow ? t('跟随订阅') : t('订阅建议') }} ·
-          {{ target.serverMinutes ? target.serverMinutes + ' ' + t('分钟') : t('未指定周期') }}</span
-        >
-        <button v-if="!follow" type="button" @click="reset">
-          <RotateCcw :size="14" />{{ t('恢复跟随') }}
-        </button>
-      </div>
-      <p class="hint">{{ t('应用运行时自动更新，启动时检查是否已到期。') }}</p>
+      <template v-if="target.source === 'url'">
+        <label class="caption" for="profile-update-url">{{ t('订阅链接') }}</label>
+        <div v-if="original" class="link-line">
+          <input
+            id="profile-update-url"
+            v-model="link"
+            :type="visible ? 'text' : 'password'"
+            :readonly="saving"
+            :placeholder="t('请粘贴订阅链接')"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            @input="error = ''"
+          />
+          <button
+            type="button"
+            class="iconbtn"
+            :aria-label="visible ? t('隐藏链接') : t('显示链接')"
+            @click="visible = !visible"
+          >
+            <component :is="visible ? EyeOff : Eye" :size="17" />
+          </button>
+        </div>
+        <p v-else-if="pending" role="status">{{ t('正在读取…') }}</p>
+        <p class="note">{{ t('下次更新将使用新地址，当前配置和本地增强保持不变。') }}</p>
+        <label for="auto-enabled"
+          >{{ t('自动更新') }}
+          <Switch
+            id="auto-enabled"
+            v-model="enabled"
+            :aria-label="t('自动更新')"
+            @update:model-value="edit"
+          />
+        </label>
+        <label for="auto-interval"
+          >{{ t('自动更新间隔') }}
+          <span class="interval"
+            ><input
+              id="auto-interval"
+              type="number"
+              step="1"
+              min="1"
+              :disabled="!enabled"
+              :required="enabled"
+              v-model="minutes"
+              @input="edit"
+            />{{ t('分钟') }}</span
+          >
+        </label>
+        <div class="server">
+          <span
+            >{{ follow ? t('跟随订阅') : t('订阅建议') }} ·
+            {{ target.serverMinutes ? target.serverMinutes + ' ' + t('分钟') : t('未指定周期') }}</span
+          >
+          <button v-if="!follow" type="button" @click="reset">
+            <RotateCcw :size="14" />{{ t('恢复跟随') }}
+          </button>
+        </div>
+        <p class="hint">{{ t('应用运行时自动更新，启动时检查是否已到期。') }}</p>
+      </template>
       <p v-if="error" role="alert">{{ error }}</p>
       <footer>
         <Button type="button" variant="outline" @click="dialog?.close()">{{ t('取消') }}</Button>
-        <button class="save" type="submit" :disabled="saving">{{ t('保存') }}</button>
+        <button
+          class="save"
+          type="submit"
+          :disabled="saving || pending || !name.trim() || (!nameChanged && !addressChanged && !scheduleChanged)"
+        >
+          {{ t('保存') }}
+        </button>
       </footer>
     </form>
   </dialog>
@@ -283,7 +401,7 @@ footer,
 }
 .schedule-dialog {
   margin: auto;
-  width: 420px;
+  width: 460px;
   max-width: 90vw;
   border-radius: var(--r);
   padding: 24px;
@@ -299,19 +417,59 @@ header > svg,
 .iconbtn {
   margin-left: auto;
 }
-.target-name {
-  margin: 6px 0 16px;
-  overflow-wrap: anywhere;
-  color: var(--quiet);
-  font-size: 13px;
-}
 label,
-.server {
+.server,
+.link-line {
   justify-content: space-between;
 }
 label {
   border-top: 1px solid var(--divider);
   min-height: 60px;
+}
+label.stack,
+.note {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 8px;
+}
+label.stack {
+  border-top: 0;
+  min-height: 0;
+  margin: 8px 0 4px;
+}
+.caption,
+.note {
+  margin: 14px 0 0;
+  color: var(--quiet);
+  font-size: 12px;
+}
+label.caption {
+  border-top: 0;
+  min-height: 0;
+  color: var(--body);
+  font-size: 13px;
+}
+.link-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.link-line input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.link-line .iconbtn {
+  flex: none;
+  margin-left: 0;
+}
+label.stack input,
+.link-line input {
+  text-align: left;
+}
+label.stack input {
+  width: 100%;
 }
 .interval {
   color: var(--quiet);
@@ -325,6 +483,10 @@ input {
   border-radius: 8px;
   text-align: right;
   padding: 7px 10px;
+}
+[role='status'] {
+  color: var(--quiet);
+  font-size: 12px;
 }
 input:disabled {
   opacity: 0.45;
