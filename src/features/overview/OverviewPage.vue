@@ -51,11 +51,15 @@ const summary = computed(() => {
 </script>
 <template>
   <ServiceChecks />
-  <section class="hero" :class="{ offline: !traffic.on }">
+  <section class="hero" :class="{ offline: traffic.coreState !== 'running' }">
     <FlowArt />
     <div class="hero-copy">
       <div class="connection">
-        <i />{{ t(traffic.on ? '已开启' : '已关闭') }}
+        <i />{{
+          traffic.coreState === 'failed'
+            ? t('内核异常', 'Core error')
+            : t(traffic.coreState === 'running' ? '已开启' : '已关闭')
+        }}
         <span class="config-only">{{
           traffic.pending ? t('正在切换…', 'Switching…') : t('本机代理', 'Local proxy')
         }}</span>

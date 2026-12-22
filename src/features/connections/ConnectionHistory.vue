@@ -343,7 +343,7 @@ onScopeDispose(() => {
                       ><b :title="row.target">{{ row.target }}</b
                       ><small :title="row.item.metadata.process"
                         ><em v-if="row.protocol">{{ row.protocol }}</em
-                        ><AppIcon :app-id="row.app.id" :name="row.app.name" compact />{{ row.app.name || '—' }}</small
+                        ><AppIcon :app-id="row.app.id" :name="row.app.name" compact />{{ row.app.name }}</small
                       ></span
                     >
                   </button>
@@ -365,7 +365,7 @@ onScopeDispose(() => {
                 </td>
                 <td class="row-actions">
                   <button class="iconbtn quick-route" :disabled="saving || preparing || !row.app.id || !row.app.process"
-                    :title="row.app.process ? t('应用分流', 'App routing') : t('未知进程', 'Unknown process')"
+                    :title="row.app.process ? t('应用分流', 'App routing') : row.app.name"
                     :aria-label="t('应用分流', 'App routing') + ' ' + row.app.name"
                     :aria-pressed="routing === row.app.id" @click="routeFromList(row.app.id)">
                     <Waypoints :size="15" />

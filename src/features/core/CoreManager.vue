@@ -20,11 +20,8 @@ const dialog = ref<HTMLDialogElement>()
 const status = ref<CoreStatus>()
 const busy = ref(false)
 const error = ref('')
-/** 复用已有的流量轮询。灰色待机、绿色运行、红色表示异常。 */
-const state = computed(() => {
-  if (traffic.failure || (!status.value && error.value)) return 'failed'
-  return traffic.live?.coreState ?? (status.value?.running ? 'running' : 'idle')
-})
+/** 侧栏和内核信息复用流量快照。版本读取失败只影响详情，不单独改写运行灯。 */
+const state = computed(() => traffic.coreState)
 const label = computed(() =>
   state.value === 'failed'
     ? t('内核异常', 'Core error')

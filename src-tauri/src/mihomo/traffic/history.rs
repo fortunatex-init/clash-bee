@@ -471,6 +471,10 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         AND seen>=?1 AND seen<?2 AND seq<=?3 GROUP BY seq
       ) ON seq=ref"
     };
+    // 旧记录没有归属字段。读取时按内核 DNS 证据补上标识，不改写已保存的历史。
+    let dns = "process='' AND source='' AND source_port IN ('','0') AND app_id=''";
+    let product = format!("CASE WHEN {dns} AND product='' THEN '内核 DNS' ELSE product END");
+    let app_id = format!("CASE WHEN {dns} THEN 'core:dns' ELSE app_id END");
     let predicate = format!(" FROM {source} WHERE seq<=?3
       AND (?4='' OR network=?4) AND (?5='' OR route=?5)
       AND (?6='' OR instr(lower(process),lower(?6)) OR instr(lower(product),lower(?6))
@@ -478,7 +482,9 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         OR instr(lower(rule||' '||payload),lower(?6)) OR instr(lower(chains),lower(?6))
         OR instr(lower(id),lower(?6)) OR (app_id NOT LIKE 'brand:%' AND
           (lower(process) IN (SELECT value FROM json_each(?7)) OR lower(product) IN (SELECT value FROM json_each(?7))))
-        OR (app_id LIKE 'brand:%' AND instr(substr(app_id,7),lower(?6))))");
+        OR (app_id LIKE 'brand:%' AND instr(substr(app_id,7),lower(?6)))
+        OR ((app_id='core:dns' OR ({dns}))
+          AND (instr('内核 dns',lower(?6)) OR instr('core dns',lower(?6)) OR instr('core:dns',lower(?6)))))");
     let args = params![
         start,
         end,
@@ -515,16 +521,16 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
     let has_hits = !f.flow && tx.table_exists(None, "connection_rule_hits")?;
     let sql = if f.flow && f.routing {
         format!(
-            "SELECT process,product,'',node,sum(received),sum(sent),count(*),app_id{predicate}
-            GROUP BY process,product,node,app_id"
+            "SELECT process,{product},'',node,sum(received),sum(sent),count(*),{app_id}{predicate}
+            GROUP BY process,{product},node,{app_id}"
         )
     } else if f.flow {
         format!(
-            "SELECT process,product,host,node,sum(received),sum(sent),count(*),app_id{predicate}
-            GROUP BY process,product,host,node,app_id"
+            "SELECT process,{product},host,node,sum(received),sum(sent),count(*),{app_id}{predicate}
+            GROUP BY process,{product},host,node,{app_id}"
         )
     } else {
-        format!("SELECT process,product,host,node,received,sent,1,id,started,observed,ip,port,source,source_port,network,chains,rule,payload,app_id,seq
+        format!("SELECT process,{product},host,node,received,sent,1,id,started,observed,ip,port,source,source_port,network,chains,rule,payload,{app_id},seq
          {predicate} ORDER BY started DESC,seq DESC LIMIT {PAGE} OFFSET {offset}")
     };
     // 在分页后关联，汇总与流向查询不付出连接规则表的额外成本。

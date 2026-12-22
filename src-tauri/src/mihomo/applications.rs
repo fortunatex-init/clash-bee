@@ -42,6 +42,34 @@ pub(crate) fn file<'a>(process: &'a str, path: &'a str) -> &'a str {
     source.rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
+/// 内核自有 DNS 的稳定标识。展示名由界面翻译，不能只保存中文产品名。
+pub(crate) const CORE_DNS: &str = "core:dns";
+
+/// 内核端口可能是数字或字符串。缺失和 0 都表示没有客户端源端口。
+fn source_port(port: &Value) -> Option<u16> {
+    match port {
+        Value::Null => None,
+        Value::String(s) if s.is_empty() => None,
+        Value::String(s) => s.parse().ok(),
+        n => u16::try_from(n.as_u64()?).ok(),
+    }
+}
+
+/// 内核自己发起的 DNS 没有本机进程，也没有客户端源地址。有源地址的空进程连接仍保持未知。
+pub(crate) fn core_dns(process: &str, path: &str, source: &str, port: &Value) -> bool {
+    file(process, path).is_empty()
+        && source.is_empty()
+        && matches!(source_port(port), None | Some(0))
+}
+
+/// 归属键固定，产品名只作为中文界面和搜索的默认文案。
+pub(crate) fn core_dns_owner() -> Owner {
+    Owner {
+        key: CORE_DNS.into(),
+        name: "内核 DNS".into(),
+    }
+}
+
 /// 只剥离 Windows 可执行文件后缀，保留名称内部的点号。
 fn stem(name: &str) -> &str {
     name.get(name.len().saturating_sub(4)..)
@@ -131,7 +159,14 @@ pub(crate) fn resolve(rows: &[Probe<'_>]) -> Vec<Owner> {
     if rows.is_empty() {
         Vec::new()
     } else {
-        ACTIVE.resolve(rows)
+        let mut owners = ACTIVE.resolve(rows);
+        // 平台策略只识别本机进程。内核 DNS 没有进程证据，在共用出口单独标记。
+        for (row, owner) in rows.iter().zip(&mut owners) {
+            if owner.key.is_empty() && core_dns(row.process, row.path, row.source, row.port) {
+                *owner = core_dns_owner();
+            }
+        }
+        owners
     }
 }
 
@@ -170,13 +205,14 @@ pub(crate) fn attach(snapshot: &mut Value) {
 /// 对相同输入显式分发到不同实现，检查结果顺序、品牌标识和空输入兜底。
 #[test]
 fn runtime_dispatch_keeps_common_application_ids() {
+    let port = Value::from(1);
     let rows = ["codex", "ChatGPT", "WXWorkWeb", "WeChat", "", "node"].map(|process| Probe {
         process,
         path: "",
         id: "",
         network: "",
-        source: "",
-        port: &Value::Null,
+        source: "127.0.0.1",
+        port: &port,
         start: "",
     });
     for os in ["linux", "macos", std::env::consts::OS] {
@@ -194,4 +230,57 @@ fn runtime_dispatch_keeps_common_application_ids() {
             ]
         );
     }
+}
+
+/// 内核 DNS 与带源地址的未知进程必须分开。平台分发之后才补上稳定标识。
+#[test]
+fn core_dns_is_labeled_apart_from_unknown_sources() {
+    let empty = Value::Null;
+    let zero = Value::from(0);
+    let client = Value::from(5353);
+    let rows = [
+        Probe {
+            process: "",
+            path: "",
+            id: "dns",
+            network: "udp",
+            source: "",
+            port: &zero,
+            start: "",
+        },
+        Probe {
+            process: "",
+            path: "",
+            id: "dns-null",
+            network: "tcp",
+            source: "",
+            port: &empty,
+            start: "",
+        },
+        Probe {
+            process: "",
+            path: "",
+            id: "unknown",
+            network: "tcp",
+            source: "127.0.0.1",
+            port: &client,
+            start: "",
+        },
+        Probe {
+            process: "chrome.exe",
+            path: "",
+            id: "app",
+            network: "tcp",
+            source: "",
+            port: &zero,
+            start: "",
+        },
+    ];
+    let owners = resolve(&rows);
+    assert_eq!(owners[0], core_dns_owner());
+    assert_eq!(owners[1].key, CORE_DNS);
+    assert!(owners[2].key.is_empty());
+    assert_ne!(owners[3].key, CORE_DNS);
+    assert!(core_dns("", "", "", &Value::String("0".into())));
+    assert!(!core_dns("", "", "198.18.0.1", &Value::String("0".into())));
 }

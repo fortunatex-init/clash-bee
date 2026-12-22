@@ -27,9 +27,10 @@ export interface Runtime {
   ports: Record<string, number>
   groups: Record<string, { now: string | null; all: string[] }>
 }
+/** 转发实例的运行状态。侧栏、概览、连接、日志和内核信息共用这一份快照。 */
+export type CoreState = 'idle' | 'running' | 'failed'
 interface Live {
-  /** 转发内核、独立测速进程和控制器的综合状态。 */
-  coreState?: 'idle' | 'running' | 'failed'
+  coreState?: CoreState
   runtime?: Runtime
   /** 当前实例的活动连接数。采样尚未成功时不把未知显示为零。 */
   connectionCount?: number | null
@@ -71,6 +72,20 @@ export const useTraffic = defineStore('traffic', () => {
   let generation = 0
   let polling = false
   const on = computed(() => !!live.value?.ports)
+  /** 优先使用快照里的综合状态。旧桥未返回该字段时，按监听和错误回退，避免各页自行推断。 */
+  const coreState = computed<CoreState>(() => {
+    const snapshot = live.value
+    if (
+      snapshot?.coreState === 'idle' ||
+      snapshot?.coreState === 'running' ||
+      snapshot?.coreState === 'failed'
+    ) {
+      return snapshot.coreState
+    }
+    if (snapshot?.ports) return snapshot.syncError && !snapshot.runtime ? 'failed' : 'running'
+    if (snapshot?.error) return 'failed'
+    return 'idle'
+  })
   const ports = computed(() =>
     Object.entries(live.value?.ports ?? {})
       .filter(([, n]) => n > 0)
@@ -130,5 +145,5 @@ export const useTraffic = defineStore('traffic', () => {
   function toggle() {
     return setConnection(!on.value)
   }
-  return { live, runtime, ports, on, pending, poll, show, toggle, setConnection, failure }
+  return { live, runtime, ports, on, coreState, pending, poll, show, toggle, setConnection, failure }
 })

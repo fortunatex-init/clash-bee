@@ -448,6 +448,7 @@ export const english: Readonly<Record<string, string>> = {
   内核测速请求未完成: 'The latency test did not finish.',
   内核无法执行延迟测试: 'The core could not test latency.',
   内核测速结果格式不正确: 'Invalid latency test result.',
+  '内核 DNS': 'Core DNS',
   订阅地址格式不正确: 'Invalid subscription URL.',
   '请提供 HTTP 或 HTTPS 订阅地址': 'Enter an HTTP or HTTPS subscription URL.',
   无法初始化订阅下载: 'Could not initialize the subscription download.',

@@ -551,3 +551,76 @@ fn saved_balances_do_not_create_connections() {
         70
     );
 }
+
+/// 内核 DNS 单独归组。有源地址的空进程连接仍是未知，旧记录只在读取时补标识。
+#[test]
+fn core_dns_history_stays_apart_from_unknown_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut snapshot: Snapshot = serde_json::from_value(json!({"connections":[
+        {"id":"dns","download":10,"metadata":{"host":"1.1.1.1","sourceIP":"","sourcePort":0,"destinationPort":"443","network":"tcp"}},
+        {"id":"unknown","download":4,"metadata":{"host":"1.1.1.1","sourceIP":"127.0.0.1","sourcePort":4242,"destinationPort":"443","network":"tcp"}}
+    ]}))
+    .unwrap();
+    snapshot.identify();
+    Recorder::default().record(local, &snapshot, 1000);
+    let list = query(local, Filter::default(), 0).unwrap();
+    let rows = list["rows"].as_array().unwrap();
+    let dns = rows.iter().find(|row| row["id"] == "dns").unwrap();
+    let unknown = rows.iter().find(|row| row["id"] == "unknown").unwrap();
+    assert_eq!(dns["appId"], "core:dns");
+    assert_eq!(dns["product"], "内核 DNS");
+    assert_eq!(unknown["appId"], "");
+    assert_eq!(unknown["product"], "");
+    let flow = query(
+        local,
+        Filter {
+            flow: true,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let paths = flow["rows"].as_array().unwrap();
+    assert_eq!(paths.len(), 2);
+    assert!(
+        paths
+            .iter()
+            .any(|row| row["appId"] == "core:dns" && row["download"] == 10)
+    );
+    let found = query(
+        local,
+        Filter {
+            query: "Core DNS".into(),
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["rows"][0]["id"], "dns");
+
+    let db = open(local).unwrap();
+    db.execute(
+        "UPDATE connections SET app_id='', product='' WHERE id='dns'",
+        [],
+    )
+    .unwrap();
+    let restored = query(local, Filter::default(), 0).unwrap();
+    let old = restored["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "dns")
+        .unwrap();
+    assert_eq!(old["appId"], "core:dns");
+    assert_eq!(old["product"], "内核 DNS");
+    let stored: (String, String) = db
+        .query_row(
+            "SELECT app_id, product FROM connections WHERE id='dns'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (String::new(), String::new()));
+}

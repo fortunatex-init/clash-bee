@@ -27,6 +27,10 @@ export function initial(name: string | null) {
 
 /** 保留采集端确认的宿主。Windows 旧记录只有不透明标识时，用更新后的精确别名归组。 */
 export function appInfo(process: string, productName?: string | null, appId?: string) {
+  // 内核 DNS 没有进程文件名。稳定标识优先于库里保存的中文产品名。
+  if (appId === 'core:dns') {
+    return { id: 'core:dns', brand: undefined, name: t('内核 DNS', 'Core DNS'), process: '' }
+  }
   const stem = process.replace(/\.exe$/i, '')
   const key = stem.toLowerCase()
   const canIdentify = !appId || (/\.exe$/i.test(process) && /^(exe|product|install|process):/.test(appId))
@@ -36,7 +40,8 @@ export function appInfo(process: string, productName?: string | null, appId?: st
   const entry = brand && brands.get(brand)
   const name = entry ? t(entry.name, entry.en ?? entry.name) : productName?.trim() || stem
   const id = brand ? 'brand:' + brand : appId || (key ? 'process:' + key : '')
-  return { id, brand, name, process }
+  // 列表、流向图和排行共用同一展示名。没有进程或产品名时标为未知进程，避免一处显示破折号。
+  return { id, brand, name: name || t('未知进程', 'Unknown process'), process }
 }
 
 /** 历史列表和流向图按同一组进程名检索，支持本地化展示名称。 */

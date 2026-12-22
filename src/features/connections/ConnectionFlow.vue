@@ -143,7 +143,7 @@ function label(node: FlowNode) {
   if (node.column === 'exit' && node.name === 'DIRECT') return t('直连', 'Direct')
   if (node.name) return node.name
   return {
-    app: t('未知进程', 'Unknown app'),
+    app: t('未知进程', 'Unknown process'),
     exit: t('未知出口', 'Unknown route'),
     host: t('未知目标', 'Unknown target'),
   }[node.column]

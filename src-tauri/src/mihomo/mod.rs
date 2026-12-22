@@ -330,20 +330,13 @@ impl Drop for Runtime {
     }
 }
 static RUNNING: Mutex<Option<Runtime>> = Mutex::new(None);
-/// 测速锁可能持有数秒，状态轮询读取上次确认值，无需等待整批节点。
-static PROBE_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// 每次请求空载内核时记录是否成功，单个代理测速超时不代表进程失败。
+/// 离线测速按需拉起隔离内核。启动失败只返回给本次测速，不改写转发实例的界面状态。
 fn launch_probe() -> Result<Runtime, String> {
-    let opened = storage::Home::probe().and_then(|home| launch(false, home));
-    PROBE_STATE.store(
-        if opened.is_ok() { 1 } else { 2 },
-        std::sync::atomic::Ordering::Relaxed,
-    );
-    opened
+    storage::Home::probe().and_then(|home| launch(false, home))
 }
 
-/// 转发实例优先。无连接时也能识别按需启动的测速内核及其异常退出。
+/// 界面状态只描述转发实例。离线测速和配置校验拉起的临时内核不得改写侧栏、概览和连接页。
 pub(super) fn core_state(view: &Value) -> &'static str {
     if let Ok(mut running) = RUNNING.try_lock() {
         check_running(&mut running);
@@ -358,11 +351,7 @@ pub(super) fn core_state(view: &Value) -> &'static str {
     if view["error"].is_string() {
         return "failed";
     }
-    match PROBE_STATE.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => "running",
-        2 => "failed",
-        _ => "idle",
-    }
+    "idle"
 }
 
 /// 模拟 Windows 解包后缺失执行位，原文件保持只读且临时副本会被回收。
@@ -432,7 +421,6 @@ fn check_running(running: &mut Option<Runtime>) {
         && !matches!(rt.process.0.try_wait(), Ok(None))
     {
         *running = None;
-        PROBE_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -444,7 +432,6 @@ pub fn manage(action: Operation) -> Result<Value, String> {
     let connected = proxy::status()["ports"].is_object();
     if matches!(action, Operation::Restart) {
         *running = if connected {
-            PROBE_STATE.store(0, std::sync::atomic::Ordering::Relaxed);
             None
         } else {
             Some(launch_probe()?)

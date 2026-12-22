@@ -51,10 +51,11 @@ const {
   ask,
   clear,
 } = useLogHistory()
-const offline = computed(() => source.value === 'core' && !traffic.on)
+const offline = computed(() => source.value === 'core' && traffic.coreState !== 'running')
 const filtered = computed(() => !!(query.value.trim() || date.value || level.value))
 const status = computed(() => {
   if (!current.value) return paused.value ? t('已暂停显示', 'Paused') : t('历史记录', 'History')
+  if (source.value === 'core' && traffic.coreState === 'failed') return t('内核异常', 'Core error')
   return offline.value ? t('内核未运行', 'Core offline') : t('实时更新', 'Live')
 })
 /** 仅翻译日志级别，消息和字段按内核返回内容显示。 */

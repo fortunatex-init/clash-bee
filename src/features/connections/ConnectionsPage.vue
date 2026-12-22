@@ -81,7 +81,8 @@ const syncError = computed(() =>
 )
 const status = computed(() => {
   if (error.value || syncError.value) return t('刷新失败', 'Refresh failed')
-  if (!traffic.on) return t('内核未运行', 'Offline')
+  if (traffic.coreState === 'failed') return t('内核异常', 'Core error')
+  if (traffic.coreState !== 'running') return t('内核未运行', 'Offline')
   if (!instance.value) return t('同步中', 'Syncing')
   if (paused.value) return t('已暂停', 'Paused')
   return frame.value ? t('实时更新', 'Live') : t('读取中', 'Loading')
@@ -407,7 +408,7 @@ function reset() {
                       ><b :title="row.target">{{ row.target }}</b
                       ><small :title="row.item.metadata.process || row.item.metadata.processPath"
                         ><em v-if="row.protocol">{{ row.protocol }}</em
-                        ><AppIcon :app-id="row.app.id" :name="row.app.name" compact />{{ row.app.name || row.item.metadata.type || '—' }}</small
+                        ><AppIcon :app-id="row.app.id" :name="row.app.name" compact />{{ row.app.name }}</small
                       ></span
                     >
                   </button>
@@ -431,7 +432,7 @@ function reset() {
                   <button
                     class="iconbtn quick-route"
                     :disabled="saving || !row.app.id || !row.app.process"
-                    :title="row.app.process ? t('应用分流', 'App routing') : t('未知进程', 'Unknown process')"
+                    :title="row.app.process ? t('应用分流', 'App routing') : row.app.name"
                     :aria-label="t('应用分流', 'App routing') + ' ' + row.app.name"
                     :aria-pressed="app?.id === row.app.id"
                     @click="selectApp(row.app.id)"
