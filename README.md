@@ -22,10 +22,13 @@
 </p>
 
 <p align="center">
-  <strong>下载 v0.0.1</strong> &nbsp;
-  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.1/Clash-Bee-0.0.1-windows-x64.exe">Windows x64</a> ·
-  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.1/Clash-Bee-0.0.1-macos-arm64.dmg">macOS (Apple Silicon)</a> ·
-  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.1/Clash-Bee-0.0.1-linux-x64.AppImage">Linux x64</a>
+  <strong>下载 v0.0.2</strong> &nbsp;
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.2/Clash-Bee-0.0.2-windows-x64.exe">Windows x64</a> ·
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.2/Clash-Bee-0.0.2-windows-arm64.exe">Windows ARM64</a> ·
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.2/Clash-Bee-0.0.2-macos-arm64.dmg">macOS (Apple Silicon)</a> ·
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.2/Clash-Bee-0.0.2-macos-x64.dmg">macOS (Intel)</a> ·
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.2/Clash-Bee-0.0.2-linux-x64.AppImage">Linux x64</a> ·
+  <a href="https://github.com/fortunatex-init/clash-bee/releases/download/v0.0.2/Clash-Bee-0.0.2-linux-arm64.AppImage">Linux ARM64</a>
 </p>
 
 ![实时流向图展示应用、路由出口和目标域名。悬停查看 Steam 进程，再切换下载和上传视图。](docs/images/flow.gif)
