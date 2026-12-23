@@ -15,6 +15,7 @@ import {
   ArrowDownAZ,
   ListOrdered,
   LoaderCircle,
+  EyeOff,
   Square,
 } from '@lucide/vue'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
@@ -40,6 +41,8 @@ const store = useSubscriptionStore()
 const { notify } = useNotice()
 const query = ref('')
 const expanded = ref(new Set<string>())
+// 各组独立决定是否隐藏测速失败的节点。默认显示，避免未操作时列表突然变少。
+const hideFailed = ref(new Set<string>())
 const keyword = computed(() => query.value.trim().toLowerCase())
 // 同一节点可能被多个组引用，只按原始名称识别一次，选择时仍使用未修改的名称。
 const identities = computed(
@@ -97,10 +100,18 @@ function sorted(name: string, members: readonly string[]) {
   return members
 }
 
+/** 隐藏失败项时仍保留已选节点、嵌套组和未测速节点，避免当前选择从列表中消失。 */
+function shown(group: string, name: string, selected: string | null) {
+  if (!hideFailed.value.has(group)) return true
+  if (name === selected || !store.nodeMap.has(name)) return true
+  return delay(group, name) !== null
+}
+
 const filtered = computed(() =>
   groups.value.flatMap((group) => {
     const q = keyword.value
-    const members =
+    const selected = chosen(group)
+    const members = (
       !q || group.name.toLowerCase().includes(q)
         ? group.proxies
         : group.proxies.filter((name) =>
@@ -109,13 +120,14 @@ const filtered = computed(() =>
               .toLowerCase()
               .includes(q),
           )
+    ).filter((name) => shown(group.name, name, selected))
     if (q && !members.length && !group.name.toLowerCase().includes(q)) return []
     return [
       {
         group,
         display: byName.value.get(group.name)!,
         members: sorted(group.name, members),
-        selected: chosen(group),
+        selected,
       },
     ]
   }),
@@ -128,9 +140,16 @@ watch(
   () => store.profile?.id,
   () => {
     expanded.value.clear()
+    hideFailed.value.clear()
     query.value = ''
   },
 )
+
+/** 各组可以单独切换是否列出测速失败的节点。 */
+function toggleFailed(name: string) {
+  if (hideFailed.value.has(name)) hideFailed.value.delete(name)
+  else hideFailed.value.add(name)
+}
 
 /** 区分搜索时的临时展开与用户手动展开。 */
 function opened(name: string) {
@@ -327,15 +346,21 @@ async function choose(group: ProxyGroup, member: string) {
                 <component :is="sort.icon" :size="15" />
               </button>
             </div>
+            <!-- 排序和隐藏都改变列表展示，中间用竖线分开，避免隐藏被看成第四种排序。 -->
+            <span class="bar-split" aria-hidden="true" />
             <button
               type="button"
-              class="locate"
-              :disabled="!selected || !group.proxies.includes(selected)"
-              :title="t('滚动到已选', 'Scroll to selection')"
-              :aria-label="t('滚动到已选', 'Scroll to selection') + ' · ' + display.label"
-              @click="revealSelected($event, group, members)"
+              class="hide-failed"
+              :aria-pressed="hideFailed.has(group.name)"
+              :title="t(hideFailed.has(group.name) ? '显示测速失败节点' : '隐藏测速失败节点')"
+              :aria-label="
+                t(hideFailed.has(group.name) ? '显示测速失败节点' : '隐藏测速失败节点') +
+                ' · ' +
+                display.label
+              "
+              @click="toggleFailed(group.name)"
             >
-              <LocateFixed :size="17" />
+              <EyeOff :size="17" />
             </button>
             <button
               v-if="progress?.group === group.name && progress.canStop"
@@ -360,6 +385,16 @@ async function choose(group: ProxyGroup, member: string) {
             >
               <LoaderCircle v-if="progress?.group === group.name" class="spinning" :size="17" />
               <Gauge v-else :size="17" />
+            </button>
+            <button
+              type="button"
+              class="locate"
+              :disabled="!selected || !group.proxies.includes(selected)"
+              :title="t('滚动到已选', 'Scroll to selection')"
+              :aria-label="t('滚动到已选', 'Scroll to selection') + ' · ' + display.label"
+              @click="revealSelected($event, group, members)"
+            >
+              <LocateFixed :size="17" />
             </button>
           </div>
         </div>
@@ -572,11 +607,11 @@ async function choose(group: ProxyGroup, member: string) {
   position: relative;
 }
 .group-row {
-  padding-right: 236px;
+  padding-right: 286px;
 }
 .flat .all-title:has(+ .test-bar .progress-label),
 .group-row:has(+ .test-bar .progress-label) {
-  padding-right: 306px;
+  padding-right: 356px;
 }
 .group-row .chevron {
   position: absolute;
@@ -586,7 +621,7 @@ async function choose(group: ProxyGroup, member: string) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 16px 230px 16px 16px;
+  padding: 16px 280px 16px 16px;
   color: var(--body);
   font-weight: 550;
 }
@@ -606,8 +641,15 @@ async function choose(group: ProxyGroup, member: string) {
   font-variant-numeric: tabular-nums;
   padding-right: 6px;
 }
+.bar-split {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--line);
+}
 .test-bar .locate,
-.test-bar .test-all {
+.test-bar .test-all,
+.test-bar .hide-failed {
   display: grid;
   place-items: center;
   width: 32px;
@@ -646,11 +688,22 @@ async function choose(group: ProxyGroup, member: string) {
   background: var(--tint);
   color: var(--brand);
 }
-.test-bar .test-all {
+.test-bar .hide-failed {
   margin-left: 0;
 }
-.locate:enabled:hover {
+.test-bar .test-all {
+  margin-left: 8px;
+}
+.locate:enabled:hover,
+.hide-failed:hover {
   box-shadow: inset 0 0 0 1px var(--brand);
+}
+.hide-failed {
+  color: var(--quiet);
+}
+.hide-failed[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--brand);
 }
 .test-all:disabled,
 .locate:disabled {

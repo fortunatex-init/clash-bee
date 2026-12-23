@@ -165,6 +165,8 @@ export const english: Readonly<Record<string, string>> = {
   全部测速: 'Test all',
   正在测速: 'Testing latency',
   测试节点延迟: 'Test latency',
+  隐藏测速失败节点: 'Hide nodes that failed the latency test',
+  显示测速失败节点: 'Show nodes that failed the latency test',
   失败: 'Failed',
   '该组未列出静态成员，暂时无法测速。': 'This group has no static nodes to test.',
   测速失败: 'Latency test failed.',
