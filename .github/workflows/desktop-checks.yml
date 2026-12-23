@@ -1,10 +1,12 @@
 name: Desktop checks
 
+# 与 Desktop release 相同：推送版本标签，或手动运行。平时推送到 master 不再启动六端检查。
 on:
-  push:
-    branches: [main, master]
-  pull_request:
   workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
 
 permissions:
   contents: read
@@ -88,6 +90,9 @@ jobs:
             test -s "$binary"
             if [[ "$RUNNER_OS" != 'Windows' ]]; then test -x "$binary"; fi
           done
+          version=$(sed -n 's/^const VERSION: &str = "\(.*\)";/\1/p' src-tauri/build.rs)
+          grep -F "$version" SOURCE.txt
+          grep -F 'GNU GENERAL PUBLIC LICENSE' LICENSE
 
       - name: Run isolated Rust tests
         env:

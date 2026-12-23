@@ -139,7 +139,7 @@ function selectChannel(event: Event) {
   void saveUpdate({ channel })
 }
 
-/** 手动检查不受启动开关限制。 */
+/** 手动检查不受启动开关限制。没有新版本时关闭弹窗，只用消息提示结果。 */
 async function check() {
   if (!preferences.value) return readInfo()
   if (installable.value && release.value) {
@@ -147,7 +147,13 @@ async function check() {
   }
   resetPrompt()
   release.value = undefined
-  release.value = await client<Release>({ action: 'checkUpdate' })
+  const result = await client<Release>({ action: 'checkUpdate' })
+  if (!result.available) {
+    modal.value?.close()
+    notify(t('没有可用更新', 'No update available'))
+    return
+  }
+  release.value = result
 }
 
 /** 桌面端原生另存为，网页调试只接收已加密的字符串。 */
@@ -257,13 +263,9 @@ async function submit() {
             : t('仅接收正式版。', 'Only stable releases are included.') }}</p>
         </template>
         <p v-else-if="pending">{{ t('正在读取…', 'Loading…') }}</p>
-        <div v-if="release" class="result">
+        <div v-if="release?.available" class="result">
           <strong
-            >{{
-              release.available
-                ? t('发现新版本', 'Update available')
-                : t('没有可用更新', 'No update available')
-            }}
+            >{{ t('发现新版本', 'Update available') }}
             · {{ release.tag }} · {{ release.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}</strong
           >
           <div v-if="updating" class="update-progress" role="status">
@@ -352,7 +354,8 @@ async function submit() {
         </div>
       </template>
       <p v-if="error" class="alert" role="alert">{{ error }}</p>
-      <footer v-if="!updating">
+      <!-- 仅客户端更新弹窗使用实心底按钮，备份和恢复仍保持原来的描边样式。 -->
+      <footer v-if="!updating" :class="{ 'update-actions': task === 'update' }">
         <Button type="button" variant="outline" :disabled="pending" @click="modal?.close()">{{
           t('关闭', 'Close')
         }}</Button>
@@ -518,5 +521,56 @@ li b {
 }
 footer {
   justify-content: flex-end;
+}
+.update-actions :deep([data-slot='button']) {
+  border-radius: 10px;
+  font-weight: 600;
+}
+.update-actions :deep([data-variant='outline']) {
+  background: color-mix(in srgb, var(--tint) 82%, var(--card));
+  border-color: color-mix(in srgb, var(--brand) 26%, var(--line));
+  color: var(--ink);
+  box-shadow: none;
+}
+.update-actions :deep([data-variant='outline']:hover) {
+  background: color-mix(in srgb, var(--tint) 70%, var(--brand) 12%);
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--line));
+  color: var(--ink);
+}
+/* 盖过 .shell 里把所有按钮刷成白底的规则，主按钮保持品牌蓝。 */
+.update-actions :deep([data-slot='button']:not([data-variant])),
+.update-actions :deep([data-variant='default']) {
+  background: var(--brand);
+  border-color: color-mix(in srgb, var(--brand) 82%, #000);
+  color: #fff;
+  box-shadow:
+    0 1px 0 #ffffff33 inset,
+    0 6px 14px color-mix(in srgb, var(--brand) 28%, transparent);
+}
+.update-actions :deep([data-slot='button']:not([data-variant]):hover),
+.update-actions :deep([data-variant='default']:hover) {
+  background: color-mix(in srgb, var(--brand) 88%, #000);
+  color: #fff;
+}
+:global(.shell.dark) .update-actions :deep([data-variant='outline']) {
+  background: color-mix(in srgb, var(--tint) 70%, var(--card));
+  border-color: color-mix(in srgb, var(--brand) 34%, var(--line));
+  color: var(--ink);
+}
+:global(.shell.dark) .update-actions :deep([data-variant='outline']:hover) {
+  background: color-mix(in srgb, var(--tint) 88%, var(--brand) 12%);
+  color: var(--ink);
+}
+:global(.shell.dark) .update-actions :deep([data-slot='button']:not([data-variant])),
+:global(.shell.dark) .update-actions :deep([data-variant='default']) {
+  background: var(--brand);
+  border-color: color-mix(in srgb, var(--brand) 78%, #fff);
+  color: #0d1730;
+  box-shadow: 0 6px 14px color-mix(in srgb, var(--brand) 28%, transparent);
+}
+:global(.shell.dark) .update-actions :deep([data-slot='button']:not([data-variant]):hover),
+:global(.shell.dark) .update-actions :deep([data-variant='default']:hover) {
+  background: color-mix(in srgb, var(--brand) 86%, #fff);
+  color: #0d1730;
 }
 </style>

@@ -51,7 +51,7 @@ macOS 安装包未经公证。Linux 用户需先为 AppImage 添加执行权限�
 
 **选择架构**　Intel 和 AMD 的 64 位电脑选 x64，Windows on ARM、Apple 芯片 Mac 和 64 位 ARM Linux 选 ARM64。各版本提供的文件以发布页为准。
 
-**Windows 便携版**　如果发布页提供 `portable.zip`，请完整解压到可写目录，保留 `ClashBee.portable` 标记，运行 `clash-bee.exe`。设置、订阅和历史记录保存在旁边的 `data` 文件夹，与安装版分开。使用 TUN 仍需授权安装系统服务。跨电脑复制时，受 Windows 保护的订阅链接可能需要重新导入。
+**Windows 便携版**　如果发布页提供 `portable.zip`，请完整解压到可写目录，保留 `ClashBee.portable` 标记，运行 `clash-bee.exe`。设置、订阅和历史记录保存在旁边的 `data` 文件夹，与安装版分开。使用 TUN 仍需授权安装系统服务。跨电脑复制时，受 Windows 保护的订阅链接可能需要重新导入。压缩包内的 `LICENSE`、`SOURCE.txt` 和 `licenses` 目录提供许可文本与对应源码说明。
 
 ![在一个策略组中批量测试 16 个节点，再从东京 01 切换到香港 01。](docs/images/nodes.gif)
 
@@ -82,4 +82,4 @@ macOS 安装包未经公证。Linux 用户需先为 AppImage 添加执行权限�
 
 ## 许可
 
-客户端和 Windows 独立服务的自有代码采用 [MIT 许可证](LICENSE)。Mihomo 采用 GPLv3，详见[第三方许可说明](THIRD_PARTY_NOTICES.md)。
+Clash Bee 客户端和 Windows 独立服务的自有代码采用 [GNU GPL 第 3 版](LICENSE)。对应源码与随包内核说明见 [SOURCE.txt](SOURCE.txt)。Mihomo 同样采用 GPLv3，其他组件保留各自许可，详见[第三方许可说明](THIRD_PARTY_NOTICES.md)。

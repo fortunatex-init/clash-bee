@@ -330,6 +330,9 @@ pub enum Request {
     Preference {
         key: Preference,
         value: bool,
+        /// 仅在用户确认自动处理后认领已经指向本端口的系统代理。
+        #[serde(default)]
+        adopt: bool,
     },
     /// 只改本机流量保留天数，不写入订阅增强，也不清掉已有统计。
     TrafficRetention {
@@ -535,7 +538,7 @@ impl Storage {
                     return transaction(
                         &[&self.settings],
                         || self.save_settings(settings),
-                        || crate::mihomo::proxy::system_proxy(value),
+                        || crate::mihomo::proxy::system_proxy(value, false),
                     );
                 }
             },
@@ -907,10 +910,10 @@ pub fn core(operation: crate::mihomo::Operation) -> Result<Value> {
             }
             Ok(view)
         }
-        Operation::Connect { enabled } => {
+        Operation::Connect { enabled, adopt } => {
             let _guard = begin_change()?;
             if enabled {
-                proxy::set(active_plan(&Storage::open()?), false)?
+                proxy::set_adopt(active_plan(&Storage::open()?), false, adopt)?
             } else {
                 proxy::stop()?
             }
@@ -1024,8 +1027,17 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                 storage.save_settings(&settings)?;
             }
         }
-        Request::Preference { key, value } => {
-            storage.set_setting(&mut settings, GlobalChange::Preference(key, value))?;
+        Request::Preference { key, value, adopt } => {
+            if matches!(key, Preference::SystemProxy) && adopt {
+                settings.system_proxy = value;
+                transaction(
+                    &[&storage.settings],
+                    || storage.save_settings(&settings),
+                    || crate::mihomo::proxy::system_proxy(value, true),
+                )?;
+            } else {
+                storage.set_setting(&mut settings, GlobalChange::Preference(key, value))?;
+            }
             return Ok(Value::Null);
         }
         Request::TrafficRetention { days } => {
@@ -1466,6 +1478,7 @@ mod tests {
             Request::Preference {
                 key: Preference::Dark,
                 value: false,
+                adopt: false,
             },
         )
         .unwrap();
@@ -2104,7 +2117,15 @@ mod tests {
             execute_in(&storage, Request::Selection { id, change }).unwrap();
         }
         for key in [Preference::Dark, Preference::SidebarCollapsed] {
-            execute_in(&storage, Request::Preference { key, value: true }).unwrap();
+            execute_in(
+                &storage,
+                Request::Preference {
+                    key,
+                    value: true,
+                    adopt: false,
+                },
+            )
+            .unwrap();
         }
         assert!(
             execute_in(

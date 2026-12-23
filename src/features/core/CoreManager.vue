@@ -127,6 +127,11 @@ onMounted(() => refresh())
       </div>
     </dl>
     <p v-if="error" role="alert">{{ error }}</p>
+    <p class="legal">
+      {{ t('Clash Bee 按 GNU GPL 第 3 版发布，不提供任何担保。', 'Clash Bee is released under GNU GPL version 3, without any warranty.') }}
+      {{ t('安装包内的 LICENSE、SOURCE.txt 和 licenses 目录提供许可文本与对应源码说明。', 'LICENSE, SOURCE.txt and the licenses folder in the package provide the license texts and corresponding source notice.') }}
+      {{ t('项目源码：', 'Project source: ') }}https://github.com/fortunatex-init/clash-bee
+    </p>
     <footer>
       <span role="status" v-if="restarted">{{ t('内核已重启', 'Core restarted') }}</span>
       <Button :disabled="busy" @click="refresh(true)"
@@ -168,6 +173,13 @@ onMounted(() => refresh())
 .core-symbol {
   color: var(--brand);
   background: var(--tint);
+}
+.legal {
+  margin: 16px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--quiet);
+  overflow-wrap: anywhere;
 }
 .core-dialog {
   margin: auto;

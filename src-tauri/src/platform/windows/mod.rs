@@ -93,6 +93,14 @@ impl Backend for System {
         })
     }
 
+    /// 接管残留代理后，退出时关闭系统代理，不保留指向已停止端口的设置。
+    fn released(&self, _: &Settings) -> Result<Settings> {
+        Ok(Settings {
+            flags: PROXY_TYPE_DIRECT,
+            server: Vec::new(),
+        })
+    }
+
     /// 设置连接后通知使用系统代理的应用刷新，成功与否还需在上层回读确认。
     fn write(&self, settings: &Settings) -> Result<()> {
         allow_network_change()?;

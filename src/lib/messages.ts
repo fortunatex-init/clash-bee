@@ -209,6 +209,16 @@ export const english: Readonly<Record<string, string>> = {
     'Could not restore the system proxy. Check the network settings.',
   '系统代理已指向该端口，请检查其他代理程序':
     'The system proxy already points to this port. Check other proxy clients.',
+  '请先自行关闭其他代理，或在系统设置中关闭代理后再连接':
+    'Close the other proxy app, or turn off the system proxy in system settings, then connect again.',
+  '系统代理需要处理': 'System proxy needs attention',
+  '连接前确认': 'Confirm before connecting',
+  '手动处理': 'Handle manually',
+  '自动处理': 'Handle automatically',
+  '检测到系统代理已经指向本次要使用的端口。可能是上次没有正常退出，或其他代理程序留下的设置。':
+    'The system proxy already points to the port this connection will use. It may be left over from an earlier session or another proxy app.',
+  '自动处理会由 Clash Bee 接管当前系统代理，断开后再关闭。手动处理不会改动系统设置，需要你先关闭其他代理程序后再连接。':
+    'Automatic handling lets Clash Bee take over the current system proxy and turn it off after disconnecting. Manual handling leaves system settings unchanged, so close the other proxy app before connecting again.',
   '系统代理需要可用的混合端口或 HTTP 端口': 'The system proxy requires a mixed or HTTP port.',
   内核接口参数无效: 'Invalid core API parameters.',
   内核接口请求超时: 'The core API timed out.',

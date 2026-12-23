@@ -13,6 +13,12 @@
         "sidebarImage": "installer/sidebar.bmp"
       }
     },
-    "resources": { "binaries/windows/": "" }
+    "resources": {
+      "binaries/windows/": "",
+      "../LICENSE": "LICENSE",
+      "../SOURCE.txt": "SOURCE.txt",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "../public/licenses/": "licenses/"
+    }
   }
 }

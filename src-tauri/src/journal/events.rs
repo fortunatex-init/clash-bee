@@ -43,10 +43,12 @@ impl Command {
                 C::Preference {
                     key: Preference::SystemProxy,
                     value: true,
+                    ..
                 } => ("开启系统代理设置", "Enable system proxy preference"),
                 C::Preference {
                     key: Preference::SystemProxy,
                     value: false,
+                    ..
                 } => ("关闭系统代理设置", "Disable system proxy preference"),
                 C::Preference { .. } | C::LogPageSize { .. } => return None,
                 C::TrafficRetention { .. } => ("修改流量保留天数", "Change traffic retention"),
@@ -82,8 +84,8 @@ impl Command {
                 C::Delay { .. } | C::RuntimeNodes { .. } => return None,
             },
             Self::Core(operation) => match operation {
-                M::Connect { enabled: true } => ("启动代理", "Start proxy"),
-                M::Connect { enabled: false } => ("停止代理", "Stop proxy"),
+                M::Connect { enabled: true, .. } => ("启动代理", "Start proxy"),
+                M::Connect { enabled: false, .. } => ("停止代理", "Stop proxy"),
                 M::Restart => ("重启内核", "Restart core"),
                 M::ServiceInstall => ("安装 TUN 服务", "Install TUN service"),
                 M::ServiceRestart => ("重启 TUN 服务", "Restart TUN service"),

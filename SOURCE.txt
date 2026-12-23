@@ -1,0 +1,41 @@
+Clash Bee 对应源码与许可说明
+Corresponding source and license notice
+
+Clash Bee 自有代码按 GNU 通用公共许可证第 3 版（仅第 3 版）发布。
+完整许可文本见随附的 LICENSE。第三方组件保留各自的版权和许可条款，见 THIRD_PARTY_NOTICES.md。
+
+Clash Bee source code for this program is licensed under the GNU General
+Public License, version 3 only. The full license text is in LICENSE.
+Third-party components keep their own copyright and license terms; see
+THIRD_PARTY_NOTICES.md.
+
+Clash Bee 对应源码 / Corresponding Source
+- 项目源码：https://github.com/fortunatex-init/clash-bee
+- 与本安装包对应的源码：同一版本的 Git 标签，例如 v0.0.3-rc.1 对应
+  https://github.com/fortunatex-init/clash-bee/tree/v0.0.3-rc.1
+- Project source: https://github.com/fortunatex-init/clash-bee
+- Source for a given package: the matching Git tag, for example
+  https://github.com/fortunatex-init/clash-bee/tree/v0.0.3-rc.1
+
+随包 Mihomo 内核 / Bundled Mihomo core
+Clash Bee 将 Mihomo 作为独立进程运行，使用上游未修改的正式版可执行文件。
+Clash Bee runs Mihomo as a separate process and ships the unmodified official release binary.
+
+- 版本 / Version: v1.19.35
+- 发布页 / Release: https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35
+- 源码树 / Source tree: https://github.com/MetaCubeX/mihomo/tree/v1.19.35
+- 源码归档 / Source archive: https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.35.tar.gz
+- 许可 / License: GNU GPL version 3, see licenses/mihomo.txt
+
+随包路由数据 / Bundled routing data
+- country.mmdb、geosite.dat
+- 来源 / Source: https://github.com/MetaCubeX/meta-rules-dat/tree/5a44a8bcba68372f696b0a933b928137620bec17
+- MetaCubeX/meta-rules-dat 仓库采用 GNU GPL 第 3 版。
+- 上游说明列出的 Loyalsoldier/v2ray-rules-dat 同样采用 GNU GPL 第 3 版。
+- 这些数据还汇总其他规则源，各来源条款以原项目声明为准。
+- The meta-rules-dat repository is licensed under GNU GPL version 3.
+- Loyalsoldier/v2ray-rules-dat, listed by that project, is also GPL-3.0.
+- The data files also aggregate other rule sources; those sources keep their own terms.
+
+安装包内的 LICENSE、SOURCE.txt、THIRD_PARTY_NOTICES.md 和 licenses/ 目录提供上述文本。
+The package includes LICENSE, SOURCE.txt, THIRD_PARTY_NOTICES.md and the licenses/ folder.

@@ -59,6 +59,13 @@ impl Backend for System {
         ])
     }
 
+    /// 接管残留代理后关闭手动模式，其余键保持当前值，避免退出后继续指向本机端口。
+    fn released(&self, current: &Self::Settings) -> Result<Self::Settings> {
+        let mut values = current.clone();
+        values[KEYS.len() - 1] = "'none'".into();
+        Ok(values)
+    }
+
     /// 检查每一项写权限，任一失败时只撤回仍属于本次操作的键。
     fn write(&self, values: &Self::Settings) -> Result<()> {
         allow_network_change()?;

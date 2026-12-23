@@ -1,7 +1,7 @@
 // 仅在发布任务运行。私钥由签名程序从环境读取，清单只包含签名和本次发布的固定地址。
 import { execFileSync } from 'node:child_process'
 import { createHash, createPublicKey, verify } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { strict as assert } from 'node:assert'
 
 const { TAG, GH_REPO, TAURI_SIGNING_PRIVATE_KEY } = process.env
@@ -42,14 +42,30 @@ function sign(suffix) {
   return { signature, url: 'https://github.com/' + GH_REPO + '/releases/download/' + TAG + '/' + name }
 }
 
-const platforms = {
-  'windows-x86_64': sign('windows-x64.exe'),
-  'windows-aarch64': sign('windows-arm64.exe'),
-  'windows-x86_64-portable': sign('windows-x64-portable.zip'),
-  'windows-aarch64-portable': sign('windows-arm64-portable.zip'),
-  'darwin-aarch64': sign('macos-arm64.app.tar.gz'),
-  'darwin-x86_64': sign('macos-x64.app.tar.gz'),
-  'linux-x86_64': sign('linux-x64.AppImage'),
-  'linux-aarch64': sign('linux-arm64.AppImage'),
+// 部分发布时只签名已经就绪的平台。缺文件的一端等补发后再写入清单。
+const entries = [
+  ['windows-x86_64', 'windows-x64.exe'],
+  ['windows-aarch64', 'windows-arm64.exe'],
+  ['windows-x86_64-portable', 'windows-x64-portable.zip'],
+  ['windows-aarch64-portable', 'windows-arm64-portable.zip'],
+  ['darwin-aarch64', 'macos-arm64.app.tar.gz'],
+  ['darwin-x86_64', 'macos-x64.app.tar.gz'],
+  ['linux-x86_64', 'linux-x64.AppImage'],
+  ['linux-aarch64', 'linux-arm64.AppImage'],
+]
+const present = (suffix) => existsSync('out/Clash-Bee-' + version + '-' + suffix)
+const platforms = {}
+for (const [target, suffix] of entries) {
+  // Windows 安装包和便携包必须成对出现，避免更新清单只带上一半。
+  if (suffix.startsWith('windows-')) {
+    const pair = suffix.includes('portable')
+      ? suffix.replace('-portable.zip', '.exe')
+      : suffix.replace('.exe', '-portable.zip')
+    if (!present(suffix) || !present(pair)) continue
+  } else if (!present(suffix)) {
+    continue
+  }
+  platforms[target] = sign(suffix)
 }
+assert.ok(Object.keys(platforms).length > 0, 'No update packages to sign')
 writeFileSync('out/latest.json', JSON.stringify({ version, platforms }, null, 2) + '\n')

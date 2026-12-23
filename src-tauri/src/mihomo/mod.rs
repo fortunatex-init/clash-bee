@@ -45,7 +45,12 @@ pub enum Operation {
     #[serde(rename = "coreRestart")]
     Restart,
     #[serde(rename = "connection")]
-    Connect { enabled: bool },
+    Connect {
+        enabled: bool,
+        /// 仅在用户确认自动处理后认领已经指向本端口的系统代理。
+        #[serde(default)]
+        adopt: bool,
+    },
     #[serde(rename = "clearTraffic")]
     ClearTraffic,
     #[serde(rename = "traffic")]

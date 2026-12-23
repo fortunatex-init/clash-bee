@@ -1,5 +1,6 @@
 import { clientError, t, type Language } from '@/lib/i18n'
 import { askForService, serviceInfo, type ServiceAction, type ServiceInfo } from './tun'
+import { askSystemProxy } from './systemProxy'
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import type { Subscription, FieldId, SettingValue, NodeSort, DelaySettings } from '@/types/subscription'
 import type { BooleanPreference, GlobalPreferences, LogPageSize, UpdateSettings } from '@/types/globalConfig'
@@ -81,7 +82,7 @@ type Request =
   | { action: 'coreStatus' | 'coreRestart' }
   | { action: 'coreApi'; call: { op: string; args: Record<string, unknown> } }
   | { action: 'serviceStatus' | ServiceAction }
-  | { action: 'connection'; enabled: boolean }
+  | { action: 'connection'; enabled: boolean; adopt?: boolean }
   | { action: 'traffic'; start?: number; end?: number }
   | { action: 'clearTraffic' }
   | { action: 'checkService'; site: string; instance: string }
@@ -101,7 +102,7 @@ type Request =
     }
   | { action: 'refresh' | 'activate' | 'delete' | 'readYaml' | 'shareLink' | 'exportYaml'; id: string }
   | { action: 'saveYaml'; id: string; original: string; content: string }
-  | { action: 'preference'; key: BooleanPreference; value: boolean }
+  | { action: 'preference'; key: BooleanPreference; value: boolean; adopt?: boolean }
   | { action: 'trafficRetention'; days: number }
   | { action: 'selection'; id: string; change: SelectionChange }
 
@@ -175,11 +176,33 @@ export function ensureTunService(): Promise<boolean> {
   return checking
 }
 
+/** 系统代理冲突只在用户确认后重试。连接和已连接时打开系统代理共用同一选择。 */
+function proxyConflict(request: Request) {
+  return (
+    (request.action === 'connection' && request.enabled && !request.adopt) ||
+    (request.action === 'preference' &&
+      request.key === 'systemProxy' &&
+      request.value &&
+      !request.adopt)
+  )
+}
+
 /** 云端设置也可能首次启用 TUN。原生层已回滚本次修改，授权后只重试一次。 */
 export async function client<T = void>(request: Request): Promise<T> {
   try {
     return await enqueue<T>(request)
   } catch (e) {
+    if (
+      e instanceof Error &&
+      e.message === clientError('系统代理已指向该端口，请检查其他代理程序') &&
+      proxyConflict(request)
+    ) {
+      if ((await askSystemProxy()) !== 'auto')
+        throw new Error(t('请先自行关闭其他代理，或在系统设置中关闭代理后再连接'))
+      if (request.action === 'connection') return enqueue<T>({ ...request, adopt: true })
+      if (request.action === 'preference') return enqueue<T>({ ...request, adopt: true })
+      throw e
+    }
     if (
       !(e instanceof Error) ||
       e.message !== clientError('TUN 系统服务尚未就绪') ||

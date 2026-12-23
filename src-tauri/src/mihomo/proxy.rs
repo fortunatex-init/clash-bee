@@ -789,7 +789,7 @@ fn check(state: &mut State) {
 }
 
 /// 单独切换系统代理无需重启内核。未连接时由设置文件保存下次启动偏好。
-pub fn system_proxy(enabled: bool) -> Result<()> {
+pub fn system_proxy(enabled: bool, adopt: bool) -> Result<()> {
     let mut state = STATE.lock().map_err(|_| "内核管理暂时不可用")?;
     check(&mut state);
     if enabled {
@@ -798,7 +798,7 @@ pub fn system_proxy(enabled: bool) -> Result<()> {
         };
         let port = active.plan.bindings.local_port(&active.plan.ports)?;
         platform::allow_network_change()?;
-        state.system.enable(port, true)?;
+        state.system.enable(port, true, adopt)?;
     } else {
         state.system.restore()?;
     }
@@ -811,11 +811,16 @@ pub fn system_proxy(enabled: bool) -> Result<()> {
 
 /// 按顺序校验候选配置、开启本地端口与 TUN、最后切换系统代理。失败恢复原转发实例和偏好。
 pub fn set(new: Result<Plan>, force: bool) -> Result<()> {
-    replace(new, force, false)
+    replace(new, force, false, false)
+}
+
+/// 用户确认自动处理后，允许认领已经指向本端口的系统代理。
+pub fn set_adopt(new: Result<Plan>, force: bool, adopt: bool) -> Result<()> {
+    replace(new, force, false, adopt)
 }
 
 /// 使用内核重启 API 时也要复用验证、端口接管和失败回退流程。
-fn replace(new: Result<Plan>, force: bool, restart: bool) -> Result<()> {
+pub(super) fn replace(new: Result<Plan>, force: bool, restart: bool, adopt: bool) -> Result<()> {
     let mut state = STATE.lock().map_err(|_| "内核管理暂时不可用")?;
     check(&mut state);
     let result =
@@ -866,8 +871,11 @@ fn replace(new: Result<Plan>, force: bool, restart: bool) -> Result<()> {
                 }
             }
             let old = state.active.take().map(|active| active.plan);
-            let activated = start(plan, staged)
-                .and_then(|active| state.system.publish(port, initial, || active.publish()));
+            let activated = start(plan, staged).and_then(|active| {
+                state
+                    .system
+                    .publish(port, initial, adopt, || active.publish())
+            });
             match activated {
                 Ok(active) => state.active = Some(active),
                 Err(error) => {

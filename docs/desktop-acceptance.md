@@ -28,15 +28,15 @@ pnpm run tauri build -- --locked
 
 Windows 首次启用 TUN 时，应用可能请求安装独立服务。打包流程会构建并签名该服务。首次 Windows 构建生成的 `src-tauri/service/release.key` 用于保持发布身份，请单独备份，切勿提交到仓库或放入安装包。详细的服务兼容条件见 [Windows 独立服务与发布](#windows-独立服务与发布)。
 
-## GitHub 预发行版
+## GitHub 预发行版与正式版
 
-推送到 `master` 后，在 Actions 中运行 [Desktop prerelease](../.github/workflows/prerelease.yml)，或推送与当前版本匹配的 `vX.Y.Z` 标签。手动运行会在发布时为已检查的提交创建标签。两种方式都要求同一提交的 [Desktop checks](../.github/workflows/desktop-checks.yml) 在 `master` 通过。已有版本不会被覆盖。
+推送与当前版本匹配的 `vX.Y.Z` / `vX.Y.Z-rc.N` 标签后，[Desktop checks](../.github/workflows/desktop-checks.yml) 和 [Desktop release](../.github/workflows/release.yml) 会一起启动。也可在 Actions 中手动运行这两项。手动发布会在发布时为仍处于 `master` 顶端的提交创建标签。发布只收录同一提交已经通过检查的平台。某一端检查或打包失败时，其余已就绪平台仍会先发布；已上传的安装包不会被替换。缺失平台会在后续重试成功后自动补进同一发布页。完整版本不会被覆盖。平时推送到 `master` 不会启动六端检查。
 
-发布任务生成 Windows x64 安装程序、macOS Apple Silicon 磁盘映像、Linux x64 AppImage 和 SHA-256 校验文件。Windows 服务使用仓库 Secret `CLASH_BEE_SERVICE_KEY` 中独立生成的 32 字节签名种子（Base64），与本地调试身份分离。切勿将本机密钥上传到仓库。该签名只校验服务与客户端的配对关系，不替代操作系统代码签名。
+发布任务生成 Windows、macOS 和 Linux 的 x64 与 ARM64 安装包，Windows 另提供便携 ZIP，并写入 `latest.json` 和 SHA-256 校验文件。部分发布时，下载表和更新清单只包含已经上传的平台。正式版在附件齐全前不会标为 Latest。Windows 服务使用仓库 Secret `CLASH_BEE_SERVICE_KEY` 中独立生成的 32 字节签名种子（Base64），与本地调试身份分离。切勿将本机密钥上传到仓库。该签名只校验服务与客户端的配对关系，不替代操作系统代码签名。
 
 ## 自动检查范围
 
-[Desktop checks](../.github/workflows/desktop-checks.yml) 在拉取请求、推送到 `main` 或 `master`、手动触发时运行。三台 GitHub 托管机分别使用 Windows x64、macOS Apple Silicon 和 Ubuntu 24.04 x64 的原生工具链，任一平台失败时其余平台继续检查。
+[Desktop checks](../.github/workflows/desktop-checks.yml) 在推送版本标签或手动触发时运行，触发方式与 Desktop release 相同。六台 GitHub 托管机分别使用 Windows、macOS 和 Ubuntu 24.04 的 x64 与 ARM64 原生工具链，任一平台失败时其余平台继续检查。检查或发布失败后，[Desktop retry](../.github/workflows/desktop-retry.yml) 会自动重跑未完成任务，同一提交最多再试数次。
 
 工作流按锁文件安装依赖，执行 Tauri 调试构建、检查客户端与 Mihomo 文件和 Unix 执行权限，并在测试目录运行 Rust 测试。前端类型检查和 Vite 构建由 Tauri 的 `beforeBuildCommand` 触发。首次构建需要下载 `build.rs` 锁定的内核和 GEO 文件。若下载或摘要校验失败，先查网络与发布资产，保留校验。
 
@@ -44,7 +44,7 @@ Desktop checks 不启动桌面窗口，不生成安装包。以下均为待执�
 
 ## Windows 独立服务与发布
 
-Windows 安装包通过 `beforeBundleCommand` 构建 `src-tauri/service`，随客户端分发 `ClashBeeService.exe`、`ClashBeeService.sig` 和 `mihomo.exe`。使用 `--no-bundle` 的调试构建若要检查这组文件，构建后在仓库根目录执行 `node src-tauri/service/bundle.mjs --debug`。只运行客户端、浏览器预览或 Rust 测试无需安装服务。
+Windows 安装包通过 `beforeBundleCommand` 构建 `src-tauri/service`，随客户端分发 `ClashBeeService.exe`、`ClashBeeService.sig` 和 `mihomo.exe`。安装包和便携包同时带上 `LICENSE`、`SOURCE.txt`、`THIRD_PARTY_NOTICES.md` 和 `licenses` 目录。使用 `--no-bundle` 的调试构建若要检查这组文件，构建后在仓库根目录执行 `node src-tauri/service/bundle.mjs --debug`。只运行客户端、浏览器预览或 Rust 测试无需安装服务。
 
 首次构建会创建本地发布密钥 `src-tauri/service/release.key`。它由 Git 忽略，不能提交、打包或交给普通客户端。保管好密钥并单独备份，换发布机器时在构建前恢复同一密钥。CI 使用临时密钥。签名用于应用与服务之间的身份校验，与 Windows 安装包的代码签名分开。
 

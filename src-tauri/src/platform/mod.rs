@@ -65,6 +65,8 @@ pub(crate) trait Backend {
         self.read()
     }
     fn target(&self, before: &Self::Settings, port: u16) -> Result<Self::Settings>;
+    /// 用户确认接管残留代理后，断开时把系统代理关回未启用状态。
+    fn released(&self, current: &Self::Settings) -> Result<Self::Settings>;
     fn write(&self, value: &Self::Settings) -> Result<()>;
 }
 
@@ -101,7 +103,8 @@ impl<B: Backend> Proxy<B> {
     }
 
     /// 写入前记下旧值，写入后回读核对。平台拒绝应用时尽可能恢复本次变动。
-    pub fn enable(&mut self, port: u16, explicit: bool) -> Result<()> {
+    /// `adopt` 仅在用户确认自动处理后为真，此时认领已经指向本端口的系统代理。
+    pub fn enable(&mut self, port: u16, explicit: bool, adopt: bool) -> Result<()> {
         if !explicit && self.owned.is_none() {
             return Ok(());
         }
@@ -120,7 +123,15 @@ impl<B: Backend> Proxy<B> {
             return Ok(());
         }
         if current == target {
-            return Err("系统代理已指向该端口，请检查其他代理程序".into());
+            if !adopt {
+                return Err("系统代理已指向该端口，请检查其他代理程序".into());
+            }
+            // 残留设置已经等于目标，无需再写一次。断开时关闭代理，避免继续指向已停止的端口。
+            self.owned = Some(Owned {
+                before: self.backend.released(&current)?,
+                installed: current,
+            });
+            return Ok(());
         }
         self.install(current, target)
     }
@@ -165,11 +176,12 @@ impl<B: Backend> Proxy<B> {
         &mut self,
         port: Option<u16>,
         initial: bool,
+        adopt: bool,
         publish: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let previous = self.owned.as_ref().map(|record| record.installed.clone());
         if let Some(port) = port {
-            self.enable(port, initial)?;
+            self.enable(port, initial, adopt)?;
         } else if self.active()?
             && let Some(record) = &self.owned
         {
@@ -242,6 +254,9 @@ mod tests {
         fn target(&self, _: &u16, port: u16) -> Result<u16> {
             Ok(port)
         }
+        fn released(&self, _: &u16) -> Result<u16> {
+            Ok(0)
+        }
         fn write(&self, value: &u16) -> Result<()> {
             if self.fail.get() {
                 return Err("denied".into());
@@ -257,8 +272,8 @@ mod tests {
             current: std::rc::Rc::new(Cell::new(1080)),
             fail: Cell::new(false),
         });
-        p.enable(8123, true).unwrap();
-        p.enable(8124, false).unwrap();
+        p.enable(8123, true, false).unwrap();
+        p.enable(8124, false, false).unwrap();
         assert_eq!(p.backend.current.get(), 8124);
         p.backend.fail.set(true);
         assert!(p.restore().is_err());
@@ -275,12 +290,12 @@ mod tests {
             current: std::rc::Rc::new(Cell::new(1080)),
             fail: Cell::new(false),
         });
-        p.enable(8123, true).unwrap();
+        p.enable(8123, true, false).unwrap();
         p.backend.current.set(5000);
-        p.enable(8124, false).unwrap();
+        p.enable(8124, false, false).unwrap();
         p.restore().unwrap();
         assert_eq!(p.backend.current.get(), 5000);
-        p.enable(8125, true).unwrap();
+        p.enable(8125, true, false).unwrap();
         p.restore().unwrap();
         assert_eq!(p.backend.current.get(), 5000);
     }
@@ -292,9 +307,9 @@ mod tests {
             current: std::rc::Rc::new(Cell::new(1080)),
             fail: Cell::new(false),
         });
-        p.enable(8123, true).unwrap();
+        p.enable(8123, true, false).unwrap();
         p.backend.fail.set(true);
-        assert!(p.enable(8124, false).is_err());
+        assert!(p.enable(8124, false, false).is_err());
         assert_eq!(p.backend.current.get(), 8123);
         p.backend.fail.set(false);
         p.restore().unwrap();
@@ -309,8 +324,8 @@ mod tests {
                 current: std::rc::Rc::new(Cell::new(1080)),
                 fail: Cell::new(false),
             });
-            p.enable(8123, true).unwrap();
-            let failed = p.publish(next, false, || Err::<(), _>("publish".into()));
+            p.enable(8123, true, false).unwrap();
+            let failed = p.publish(next, false, false, || Err::<(), _>("publish".into()));
             assert_eq!(failed.unwrap_err(), "publish");
             assert!(p.active().unwrap());
             assert_eq!(p.backend.current.get(), 8123);
@@ -327,12 +342,12 @@ mod tests {
             fail: Cell::new(false),
         });
         assert!(
-            p.publish(Some(8123), true, || Err::<(), _>("failed".into()))
+            p.publish(Some(8123), true, false, || Err::<(), _>("failed".into()))
                 .is_err()
         );
         assert_eq!(p.backend.current.get(), 1080);
-        p.publish(Some(8123), true, || Ok(())).unwrap();
-        p.publish(None, false, || Ok(())).unwrap();
+        p.publish(Some(8123), true, false, || Ok(())).unwrap();
+        p.publish(None, false, false, || Ok(())).unwrap();
         assert_eq!(p.backend.current.get(), 1080);
         assert!(!p.active().unwrap());
     }
@@ -346,8 +361,8 @@ mod tests {
             fail: Cell::new(false),
         });
         for next in [Some(8124), None] {
-            p.enable(8123, true).unwrap();
-            let failed = p.publish(next, false, || {
+            p.enable(8123, true, false).unwrap();
+            let failed = p.publish(next, false, false, || {
                 assert_eq!(current.get(), next.unwrap_or(1080));
                 current.set(5000);
                 Err::<(), _>("failed".into())
@@ -358,6 +373,24 @@ mod tests {
             assert_eq!(current.get(), 5000);
             current.set(1080);
         }
+    }
+
+    /// 未确认时拒绝认领残留代理。用户选择自动处理后接管，断开再关闭系统代理。
+    #[test]
+    fn adopt_existing_proxy_only_after_confirmation() {
+        let mut p = Proxy::new(Memory {
+            current: std::rc::Rc::new(Cell::new(8123)),
+            fail: Cell::new(false),
+        });
+        assert_eq!(
+            p.enable(8123, true, false).unwrap_err(),
+            "系统代理已指向该端口，请检查其他代理程序"
+        );
+        assert_eq!(p.backend.current.get(), 8123);
+        p.enable(8123, true, true).unwrap();
+        assert!(p.active().unwrap());
+        p.restore().unwrap();
+        assert_eq!(p.backend.current.get(), 0);
     }
 
     #[test]

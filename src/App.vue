@@ -6,6 +6,7 @@ import { useTraffic } from '@/features/traffic/store'
 import { checkOnStartup } from '@/features/maintenance/updates'
 import { useAutoUpdate } from '@/features/subscriptions/useAutoUpdate'
 import TunServiceDialog from '@/features/core/TunServiceDialog.vue'
+import SystemProxyDialog from '@/features/overview/SystemProxyDialog.vue'
 import AppLayout from '@/app/layouts/AppLayout.vue'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import ImportSubscription from '@/features/subscriptions/ImportSubscription.vue'
@@ -61,5 +62,6 @@ onUnmounted(() => window.clearInterval(timer))
     </div>
     <RouterView v-else />
     <TunServiceDialog />
+    <SystemProxyDialog />
   </AppLayout>
 </template>

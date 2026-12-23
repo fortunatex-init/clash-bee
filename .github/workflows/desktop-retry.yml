@@ -1,0 +1,29 @@
+name: Desktop retry
+
+# 检查或发布结束后，自动重跑未完成任务，并把缺失平台补进已有发布页。
+on:
+  workflow_run:
+    workflows: ["Desktop checks", "Desktop release"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: desktop-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'cancelled' || github.event.workflow_run.name == 'Desktop checks'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Retry unfinished checks or missing release platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 .github/scripts/retry_desktop.py

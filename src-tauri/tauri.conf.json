@@ -11,6 +11,12 @@
     "active": true,
     "externalBin": ["binaries/mihomo"],
     "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../SOURCE.txt": "SOURCE.txt",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "../public/licenses/": "licenses/"
+    },
     "windows": {
       "nsis": {
         "languages": ["English", "SimpChinese"],

@@ -140,7 +140,7 @@ pub(crate) fn configure(call: &api::Call, load: impl FnOnce() -> Result<Plan>) -
     };
     match call.op.as_str() {
         "reloadConfigs" => set(load(), true)?,
-        "restart" => replace(Ok(current), true, true)?,
+        "restart" => replace(Ok(current), true, true, false)?,
         "debugMode" => {
             let mut next = current;
             next.debug = call.args["enabled"].as_bool().ok_or(INVALID)?;

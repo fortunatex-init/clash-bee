@@ -1,6 +1,6 @@
 # 第三方许可说明
 
-[Clash Bee 0.0.1](README.md) 的客户端及独立 Windows 服务自有代码采用 [MIT 许可证](LICENSE)。以下组件与数据保留各自的版权和许可条款。本文列出随包资源和直接依赖，实际使用的传递依赖随目标平台与构建选项变化。
+[Clash Bee](README.md) 的客户端及独立 Windows 服务自有代码采用 [GNU GPL 第 3 版](LICENSE)。对应源码说明见 [SOURCE.txt](SOURCE.txt)。以下组件与数据保留各自的版权和许可条款。本文列出随包资源和直接依赖，实际使用的传递依赖随目标平台与构建选项变化。
 
 ## Mihomo 内核
 
@@ -21,7 +21,7 @@ Clash Bee 将 Mihomo 作为独立进程运行。[构建脚本](src-tauri/build.r
 | `country.mmdb` | 按 IP 匹配地理位置和规则类别 | [MetaCubeX/meta-rules-dat · country.mmdb](https://github.com/MetaCubeX/meta-rules-dat/blob/5a44a8bcba68372f696b0a933b928137620bec17/country.mmdb) |
 | `geosite.dat` | 按域名类别匹配规则 | [MetaCubeX/meta-rules-dat · geosite.dat](https://github.com/MetaCubeX/meta-rules-dat/blob/5a44a8bcba68372f696b0a933b928137620bec17/geosite.dat) |
 
-两个文件固定在同一提交，摘要见 [build.rs](src-tauri/build.rs) 的 `geodata()`。[上游数据说明](https://github.com/MetaCubeX/meta-rules-dat#readme) 列出了所用规则集及增补来源，包括 [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)。各来源可能采用不同条款，请按实际使用的数据集核对署名和再分发条件。与内核共用来源说明文件不代表这些数据统一采用 GPLv3。
+两个文件固定在同一提交，摘要见 [build.rs](src-tauri/build.rs) 的 `geodata()`。[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 仓库采用 [GNU GPL 第 3 版](https://github.com/MetaCubeX/meta-rules-dat/blob/master/LICENSE)。[上游数据说明](https://github.com/MetaCubeX/meta-rules-dat#readme) 列出了所用规则集及增补来源，包括同样采用 [GNU GPL 第 3 版](https://github.com/Loyalsoldier/v2ray-rules-dat/blob/master/LICENSE) 的 [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)。这些数据还汇总其他规则源，各来源条款以原项目声明为准。
 
 ## 界面、字体和图标
 
@@ -57,6 +57,7 @@ Clash Bee 将 Mihomo 作为独立进程运行。[构建脚本](src-tauri/build.r
 
 ## 更新依赖或发布安装包时
 
-- 核对构建脚本中的内核版本、数据提交及摘要，同步更新上方的源码链接和随包声明。
+- 核对构建脚本中的内核版本、数据提交及摘要，同步更新上方的源码链接、[SOURCE.txt](SOURCE.txt) 和随包声明。
+- 确认安装包、便携包和发布页都带有 LICENSE、SOURCE.txt、THIRD_PARTY_NOTICES.md 与 licenses 目录。
 - 对照最终目标平台的依赖树检查传递依赖、原生库及打包工具带入的资源。可用 `cargo tree --locked --manifest-path src-tauri/Cargo.toml --workspace` 查看当前目标的 Rust 依赖。
 - 检查新增或变化的包所附的 LICENSE、COPYRIGHT 和 NOTICE，并在发布物中保留适用的声明。本文是来源索引，不能替代各组件的许可原文。

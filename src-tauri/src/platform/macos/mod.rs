@@ -123,6 +123,17 @@ impl Backend for System {
         Ok(target)
     }
 
+    /// 接管残留代理后关闭 HTTP 和 HTTPS 代理，其他协议和例外保持原样。
+    fn released(&self, current: &Settings) -> Result<Settings> {
+        let mut values = current.clone();
+        for protocol in ["HTTP", "HTTPS"] {
+            values
+                .values
+                .insert(format!("{protocol}Enable"), Value::from(0i64));
+        }
+        Ok(values)
+    }
+
     /// 提交和激活均成功后，统一由上层回读确认。
     fn write(&self, value: &Settings) -> Result<()> {
         allow_network_change()?;

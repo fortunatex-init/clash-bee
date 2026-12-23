@@ -7,6 +7,7 @@
 .DS_Store
 Thumbs.db
 Desktop.ini
+.playwright-mcp
 
 # 前端依赖、缓存、构建产物和本地日志
 node_modules/

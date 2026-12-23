@@ -51,7 +51,7 @@ The macOS build is not notarized. On Linux, mark the AppImage as executable befo
 
 **Architecture** — Choose x64 for 64-bit Intel and AMD systems. Choose ARM64 for Windows on ARM, Apple silicon and 64-bit ARM Linux. Available packages vary by release.
 
-**Portable Windows builds** — When a release includes a `portable.zip`, extract it to a writable folder, keep the `ClashBee.portable` marker and run `clash-bee.exe`. The adjacent `data` folder holds settings, profiles and history separately from the installed version. TUN still requires permission to install a system service. Windows-protected subscription URLs may need to be reimported after moving to another computer.
+**Portable Windows builds** — When a release includes a `portable.zip`, extract it to a writable folder, keep the `ClashBee.portable` marker and run `clash-bee.exe`. The adjacent `data` folder holds settings, profiles and history separately from the installed version. TUN still requires permission to install a system service. Windows-protected subscription URLs may need to be reimported after moving to another computer. The archive also includes `LICENSE`, `SOURCE.txt` and the `licenses` folder with the license texts and corresponding source notice.
 
 ![Testing 16 nodes in one group and switching from Tokyo 01 to Hong Kong 01.](docs/images/nodes-en.gif)
 
@@ -82,4 +82,4 @@ Once connected, open **Overview → Service checks**. Test one service or all 18
 
 ## License
 
-The original code for the client and the standalone Windows service is licensed under the [MIT License](LICENSE). Mihomo is licensed under GPLv3. See [Third-party notices](THIRD_PARTY_NOTICES.md).
+The original code for the Clash Bee client and the standalone Windows service is licensed under the [GNU GPL version 3](LICENSE). See [SOURCE.txt](SOURCE.txt) for corresponding source and the bundled core notice. Mihomo is also licensed under GPLv3. Other components keep their own licenses; see [Third-party notices](THIRD_PARTY_NOTICES.md).
