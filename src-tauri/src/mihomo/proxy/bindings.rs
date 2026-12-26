@@ -377,13 +377,31 @@ impl Bindings {
 mod tests {
     use super::*;
 
+    /// Windows 分别分配 TCP 和 UDP 端口。TCP 临时端口在 UDP 上可能已占用或被保留。
+    /// 仅在准备测试套接字时更换候选端口，持续失败时保留系统错误。
+    #[cfg(windows)]
+    fn bind_mixed_loopback() -> std::io::Result<(TcpListener, UdpSocket)> {
+        use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+
+        let mut retries = 15;
+        loop {
+            let tcp = TcpListener::bind("127.0.0.1:0")?;
+            match UdpSocket::bind(tcp.local_addr()?) {
+                Ok(udp) => return Ok((tcp, udp)),
+                Err(err) if retries > 0 && matches!(err.kind(), AddrInUse | PermissionDenied) => {
+                    retries -= 1;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
     /// 混合端口必须由同一内核同时监听 TCP 和 UDP，不能只凭端口号或 TCP 判定正常。
     #[cfg(windows)]
     #[test]
     fn mixed_port_requires_both_protocols_for_the_core_pid() {
-        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (tcp, udp) = bind_mixed_loopback().unwrap();
         let addr = tcp.local_addr().unwrap();
-        let udp = UdpSocket::bind(addr).unwrap();
         let ports = json!({"mixed-port":addr.port()});
         let bindings = Bindings::default();
         let check = |pid| bindings.diagnose(&ports, false, true, pid);
