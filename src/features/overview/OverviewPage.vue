@@ -124,7 +124,9 @@ const powerHint = computed(() => {
             <Transition name="rise"><span v-if="mode" :key="mode">· {{ mode }}</span></Transition>
           </div>
           <Transition name="rise"><h2 :key="status.title">{{ status.title }}</h2></Transition>
-          <Transition name="rise"><p v-if="status.hint" :key="status.hint">{{ status.hint }}</p></Transition>
+          <div class="status-hint">
+            <Transition name="rise"><p v-if="status.hint" :key="status.hint">{{ status.hint }}</p></Transition>
+          </div>
         </div>
         <div class="shortcuts">
           <button v-if="hasGroups" aria-haspopup="dialog" @click="groups?.show()">
@@ -223,7 +225,12 @@ const powerHint = computed(() => {
   font-size: clamp(23px, 2.3vw, 30px);
   line-height: 1.3;
 }
-.hero-copy p { color: #e4efff; font-size: 13px; }
+.status-hint {
+  /* 启停期间保留一行说明的高度，避免居中的状态和快捷按钮上下跳动。 */
+  min-height: 1lh;
+  color: #e4efff;
+  font-size: 13px;
+}
 .shortcuts, .shortcuts button {
   display: flex;
   align-items: center;
@@ -272,6 +279,8 @@ dialog p { color: var(--body); margin-top: 12px; font-variant-numeric: tabular-n
 }
 .port-row button:hover { background: var(--tint); }
 dialog [role=status] { color: var(--warning); font-size: 12px; }
+/* 只播放新文案的入场动画，避免 Vue 移除旧文案前两份内容同时占位。 */
+.rise-leave-active { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .rise-enter-active { animation: rise .37s cubic-bezier(.2,.8,.25,1); }
   .hero-copy p.rise-enter-active { animation-delay: 65ms; animation-fill-mode: backwards; }
