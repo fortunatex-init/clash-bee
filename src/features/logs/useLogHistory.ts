@@ -41,7 +41,7 @@ export function eventTime(ms: number) {
 }
 
 /** 按本地自然日展示滚动时间窗口，包含首尾两个不完整的日历日期。 */
-export function recentDays(now: number, retention: number) {
+function recentDays(now: number, retention: number) {
   const cursor = new Date(now)
   cursor.setHours(0, 0, 0, 0)
   const days = []

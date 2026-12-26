@@ -731,29 +731,20 @@ fn dispatch(id: Uuid, query: Query<'_>) -> Result<Option<Reply>> {
             #[cfg(windows)]
             Engine::Service(pipe) => {
                 let ch = pipe.clone();
-                let request = match query {
-                    Query::Load(_) => Request::RuntimeNodes {
-                        revision: known.map(str::to_owned),
-                    },
-                    Query::Delay(names, group, options) => Request::NodeDelay {
-                        names: names.to_vec(),
-                        group: group.map(str::to_owned),
-                        options: options.clone(),
-                    },
-                };
                 let plan = matches!(query, Query::Delay(..)).then(|| inputs(&active.plan.data));
-                Box::new(move || {
-                    let value = ch.call(&request)?;
-                    match query {
-                        Query::Load(_) => Ok(Reply::Catalog(value)),
-                        Query::Delay(names, group, options) => Ok(Reply::Measured(Batch::service(
-                            value,
-                            plan.as_ref().ok_or(READ)?,
-                            names,
-                            group,
-                            options,
-                        ))),
-                    }
+                Box::new(move || match query {
+                    Query::Load(_) => ch
+                        .call(&Request::RuntimeNodes {
+                            revision: known.map(str::to_owned),
+                        })
+                        .map(Reply::Catalog),
+                    Query::Delay(names, group, options) => Ok(Reply::Measured(Batch::service(
+                        ch.node_delay(names, group, options)?,
+                        plan.as_ref().ok_or(READ)?,
+                        names,
+                        group,
+                        options,
+                    ))),
                 })
             }
         };
@@ -821,22 +812,31 @@ pub(super) fn service_load(plan: &Plan, rt: &Runtime, revision: Option<&str>) ->
     .response(plan.id, revision)
 }
 
-/// 服务绕过前端缓存，重新核对节点、组成员和测速目标。
+/// 只复制当前控制器句柄和测速所需的配置，重新核对节点、组成员和测速目标。
+/// 关闭会话时可立即回收内核，旧线程无法取得新实例的控制器。
 #[cfg(windows)]
 pub(super) fn service_delay(
     plan: &Plan,
     rt: &Runtime,
-    names: &[String],
-    group: Option<&str>,
-    options: &Options,
-) -> Result<Value> {
-    Controller {
-        client: &rt.client,
-        base: &rt.base,
-        secret: &rt.secret,
-    }
-    .measure(&plan.data, names, group, options)
-    .map(|batch| batch.values)
+    names: Vec<String>,
+    group: Option<String>,
+    options: Options,
+) -> Result<std::thread::JoinHandle<Result<Value>>> {
+    validate(&names)?;
+    let data = inputs(&plan.data);
+    let (client, base, secret) = (rt.client.clone(), rt.base.clone(), rt.secret.clone());
+    std::thread::Builder::new()
+        .name("bee-service-delay".into())
+        .spawn(move || {
+            Controller {
+                client: &client,
+                base: &base,
+                secret: &secret,
+            }
+            .measure(&data, &names, group.as_deref(), &options)
+            .map(|batch| batch.values)
+        })
+        .map_err(|_| FAILED.into())
 }
 
 #[cfg(test)]

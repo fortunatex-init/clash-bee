@@ -3,20 +3,24 @@ import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { LoaderCircle, RefreshCw } from '@lucide/vue'
 import { t } from '@/lib/i18n'
 import NetworkProxies from './NetworkProxies.vue'
-import NetworkRules from './NetworkRules.vue'
+import type { RuntimeTarget } from '@/features/nodes/runtimeProxy'
 
-const props = defineProps<{ section: 'proxies' | 'providers' | 'rules' }>()
-const modes = computed(() => {
-  // 外层决定可用资源，内层操作名直接对应原生接口。
-  const tabs: Record<typeof props.section, Record<string, string>> = {
-    proxies: { groups: t('策略组', 'Groups'), proxies: t('全部代理', 'All proxies') },
-    providers: { proxyProviders: t('代理集合', 'Proxy providers') },
-    rules: { rules: t('分流规则', 'Rules'), ruleProviders: t('规则集合', 'Rule providers') },
-  }
-  return tabs[props.section]
+const props = defineProps<{ initial: RuntimeTarget }>()
+// 代理集合和策略组共用运行详情，只读取当前选中的分类。
+const modes = computed(() => [
+  { id: 'groups', label: t('策略组', 'Groups') },
+  { id: 'proxies', label: t('全部代理', 'All proxies') },
+  { id: 'proxyProviders', label: t('代理集合', 'Proxy providers') },
+] as const)
+const mode = ref<(typeof modes.value)[number]['id']>(props.initial.mode)
+// 从详情切换到其他标签后，返回时正常展示列表。
+const initialName = ref(props.initial.name)
+const hint = computed(() => {
+  if (mode.value === 'proxyProviders')
+    return t('健康检查使用集合自身的测速配置。', 'Health checks use the provider’s test settings.')
+  return t('选点与测速参数仅本次生效，不覆盖已保存的设置。', 'Selections and test settings here do not overwrite saved preferences.')
 })
-const mode = ref(Object.keys(modes.value)[0])
-const panel = ref<{ refresh: () => Promise<void> }>()
+const panel = ref<InstanceType<typeof NetworkProxies>>()
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -46,24 +50,25 @@ function refresh() {
   void execute(async () => panel.value?.refresh())
 }
 onMounted(refresh)
+watch(mode, () => { initialName.value = undefined })
 watch(mode, refresh, { flush: 'post' })
 </script>
 
 <template>
   <div class="network tool-stack">
     <div class="tool-row">
-      <div v-if="Object.keys(modes).length > 1" class="net-tabs">
+      <div class="net-tabs">
         <button
-          v-for="(label, key) in modes"
-          :key="key"
-          :aria-pressed="mode === key"
+          v-for="tab in modes"
+          :key="tab.id"
+          :aria-pressed="mode === tab.id"
           :disabled="busy"
-          @click="mode = key"
+          @click="mode = tab.id"
         >
-          {{ label }}
+          {{ tab.label }}
         </button>
       </div>
-      <span class="tool-note tool-grow">{{ t('仅作用于当前运行的内核', 'Runtime changes only') }}</span>
+      <span class="tool-note tool-grow">{{ hint }}</span>
       <button class="tool-button" :disabled="busy" @click="refresh">
         <LoaderCircle v-if="busy" class="animate-spin" :size="15" />
         <RefreshCw v-else :size="15" />{{ t('刷新', 'Refresh') }}
@@ -71,8 +76,7 @@ watch(mode, refresh, { flush: 'post' })
     </div>
     <p v-if="error" class="tool-error" role="alert">{{ error }}</p>
     <p v-else-if="notice" class="tool-ok" role="status">{{ notice }}</p>
-    <NetworkRules v-if="section === 'rules'" ref="panel" :key="'rule:' + mode" :mode :busy :execute />
-    <NetworkProxies v-else ref="panel" :key="mode" :mode :busy :execute />
+    <NetworkProxies ref="panel" :key="mode" :mode :initial-name :busy :execute />
   </div>
 </template>
 

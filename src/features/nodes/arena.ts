@@ -54,3 +54,11 @@ export function rank(rows: Score[], column: number) {
     b.reached - a.reached || (a.average ?? Infinity) - (b.average ?? Infinity),
   )
 }
+
+/** 沿用表格的排序和并列顺序。单项未达的节点不颁奖，零毫秒仍是有效成绩。 */
+export function podium(rows: readonly Score[], column: number) {
+  return rows.slice(0, 3).flatMap(row => {
+    const ms = column < 0 ? row.average : row.cells[column]?.ms
+    return ms == null ? [] : [{ ...row, ms }]
+  })
+}

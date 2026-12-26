@@ -589,6 +589,7 @@ dependencies = [
  "chrono",
  "core-foundation 0.10.1",
  "dirs 7.0.0",
+ "dom_query",
  "flate2",
  "gtk",
  "keyring",
@@ -632,6 +633,7 @@ name = "clash-bee-service"
 version = "1.0.0"
 dependencies = [
  "clash-bee",
+ "static_vcruntime",
 ]
 
 [[package]]

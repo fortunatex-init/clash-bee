@@ -37,11 +37,13 @@ export interface Setting {
   min?: number
   max?: number
 }
-export interface SettingSection {
+/** 同一标题下按显示顺序排列的设置项。 */
+interface SettingSection {
   title: string
   fields: Setting[]
 }
-export interface SettingGroup {
+/** 高级设置导航分组及对应的内容分区。 */
+interface SettingGroup {
   key: string
   label: string
   icon: typeof Network

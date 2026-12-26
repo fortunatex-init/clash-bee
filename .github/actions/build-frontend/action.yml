@@ -1,0 +1,33 @@
+name: Build desktop frontend
+description: Typecheck and build the frontend once for this workflow run
+outputs:
+  dependencies:
+    description: Rust dependency key shared by the native jobs
+    value: ${{ steps.cargo.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - id: cargo
+      shell: bash
+      run: python3 .github/scripts/cargo_cache.py
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+    - uses: pnpm/action-setup@v6
+      with:
+        # 标签触发两条独立工作流，由发布任务负责写入 Linux x64 的 pnpm 缓存。
+        cache: ${{ github.event_name != 'push' || github.workflow == 'Desktop release' }}
+    - name: Typecheck and build web assets
+      shell: bash
+      run: |
+        pnpm install --frozen-lockfile
+        pnpm run build
+        test -s dist/index.html
+        git diff --exit-code -- pnpm-lock.yaml
+    # 只在本次运行中传递前端，重跑准备任务时替换同名产物。
+    - uses: actions/upload-artifact@v7
+      with:
+        name: frontend-${{ github.sha }}
+        path: dist/
+        if-no-files-found: error
+        overwrite: true

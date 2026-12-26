@@ -43,6 +43,8 @@ pub(crate) enum Request {
         group: Option<String>,
         options: crate::config::delay::Options,
     },
+    /// 第 3 版协议将提交与取回分开，测速期间仍可选点和查询实际状态。
+    TakeNodeDelay,
     /// 仅返回本会话已脱敏的事件，不允许通过系统服务写入文件。
     TakeLogs,
     Connections,
@@ -54,6 +56,8 @@ pub(crate) enum Request {
 pub(crate) struct Session {
     prepared: Option<(Plan, Runtime)>,
     active: bool,
+    /// 每个会话仅保留一批未取回的结果，工作线程不持有内核进程或管道。
+    delay: Option<std::thread::JoinHandle<Result<Value>>>,
 }
 
 /// 特权进程不能使用外部证书文件、系统文件描述符或跳出私有工作目录的提供器路径。
@@ -155,6 +159,24 @@ fn checked_plan(id: uuid::Uuid, mut data: Value, ports: Value, choices: Value) -
 }
 
 impl Session {
+    /// 用隔离内核验证管道并发。只加载直连测试节点，不启用转发端口、TUN 或系统代理。
+    #[cfg(test)]
+    pub(crate) fn isolated() -> Self {
+        let data = json!({
+            "proxies":[{"name":"slow","type":"direct"},{"name":"next","type":"direct"}],
+            "proxy-groups":[{"name":"main","type":"select","proxies":["slow","next"]}],
+            "rules":["MATCH,DIRECT"]
+        });
+        let plan = build_plan(uuid::Uuid::new_v4(), data, json!({}), Path::new(".")).unwrap();
+        let rt = crate::mihomo::launch_probe().unwrap();
+        load_config(&plan, &rt, plan.data.clone()).unwrap();
+        Self {
+            prepared: Some((plan, rt)),
+            active: true,
+            delay: None,
+        }
+    }
+
     /// 内核异常退出后关闭管道，让客户端停止采集并恢复其持有的系统代理。
     pub(crate) fn alive(&mut self) -> bool {
         self.prepared
@@ -171,6 +193,7 @@ impl Session {
                 Ok(Value::Null)
             }
             Request::Close => {
+                self.delay = None;
                 self.prepared = None;
                 self.active = false;
                 Ok(Value::Null)
@@ -195,6 +218,26 @@ impl Session {
                 Ok(Value::Null)
             }
             _ if !self.active => Err(INVALID.into()),
+            Request::NodeDelay {
+                names,
+                group,
+                options,
+            } if self.delay.is_none() => {
+                let (plan, rt) = self.prepared.as_ref().ok_or(INVALID)?;
+                self.delay = Some(nodes::service_delay(plan, rt, names, group, options)?);
+                Ok(Value::Null)
+            }
+            Request::TakeNodeDelay => {
+                // 整批尚未完成时返回 null。已完成的批次始终为数组，即使所有节点均超时。
+                if !self.delay.as_ref().ok_or(INVALID)?.is_finished() {
+                    return Ok(Value::Null);
+                }
+                self.delay
+                    .take()
+                    .ok_or(INVALID)?
+                    .join()
+                    .map_err(|_| "内核测速请求未完成")?
+            }
             Request::Publish => {
                 let (_, rt) = self.prepared.as_mut().ok_or(INVALID)?;
                 rt.home.as_mut().ok_or(INVALID)?.publish()?;
@@ -212,11 +255,6 @@ impl Session {
                     Request::RuntimeNodes { revision } => {
                         nodes::service_load(plan, rt, revision.as_deref())
                     }
-                    Request::NodeDelay {
-                        names,
-                        group,
-                        options,
-                    } => nodes::service_delay(plan, rt, &names, group.as_deref(), &options),
                     Request::Snapshot => read_runtime(plan.id, &rt.client, &rt.base, &rt.secret),
                     Request::TakeLogs => {
                         let queue = rt.logs.as_ref().ok_or(INVALID)?.reader();
@@ -265,6 +303,7 @@ mod tests {
         );
         let mut session = Session::default();
         assert!(session.handle(Request::Activate).is_err());
+        assert!(session.handle(Request::TakeNodeDelay).is_err());
         assert!(session.handle(Request::Snapshot).is_err());
         assert!(session.handle(Request::Close).is_ok());
     }

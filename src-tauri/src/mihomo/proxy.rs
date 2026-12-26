@@ -249,9 +249,9 @@ pub(crate) fn forget(local: &Path, id: uuid::Uuid) {
 
 /// 先停止采集并刷盘，再结束该会话拥有的子进程。
 struct Active {
-    monitor: traffic::Monitor,
-    /// 先停止日志落盘线程，再关闭内核或服务通道。
+    /// 按字段声明顺序先收完最后一批日志，再让采样线程合并并提交尾批。
     logs: crate::journal::stream::Recorder,
+    monitor: traffic::Monitor,
     /// 临时日志级别和恢复责任跟随实例，替换内核时不转移到新实例。
     recording: Option<capture::Recording>,
     core: Engine,
@@ -609,6 +609,10 @@ fn projection(id: uuid::Uuid, config: &Value, proxies: &Value) -> Result<Value> 
         let all: Vec<_> = list.iter().filter_map(Value::as_str).collect();
         let now = item["now"].as_str().filter(|n| !n.is_empty());
         groups[name] = json!({"now":now,"all":all});
+        // 自动组的实际出口可能与固定项不同。空字符串表示已恢复自动选择。
+        if let Some(fixed) = item["fixed"].as_str().filter(|n| !n.is_empty()) {
+            groups[name]["fixed"] = json!(fixed);
+        }
     }
     let mut ports = json!({});
     for key in ["mixed-port", "port", "socks-port"] {
@@ -1223,11 +1227,18 @@ mod tests {
     #[test]
     fn snapshots_project_actual_selections_only() {
         let config = json!({"mode":"Global","ipv6":false,"mixed-port":18555,"port":0,"authentication":["private"]});
-        let proxies = json!({"proxies":{"auto":{"type":"URLTest","all":["X","Y"],"now":"Y","history":[123]},"X":{"server":"private"}}});
+        let proxies = json!({"proxies":{
+            "auto":{"type":"URLTest","all":["X","Y"],"now":"Y","fixed":"X","history":[123]},
+            "backup":{"type":"Fallback","all":["X","Y"],"now":"Y","fixed":""},
+            "X":{"server":"private"}
+        }});
         let live = projection(uuid::Uuid::nil(), &config, &proxies).unwrap();
         assert_eq!(live["mode"], "全局");
         assert_eq!(live["ports"], json!({"mixed-port":18555}));
         assert_eq!(live["groups"]["auto"]["now"], "Y");
+        assert_eq!(live["groups"]["auto"]["fixed"], "X");
+        assert!(live["groups"]["backup"].get("fixed").is_none());
+        assert!(live["groups"]["auto"].get("history").is_none());
         assert!(live["groups"].get("X").is_none());
         assert!(!live.to_string().contains("private"));
     }

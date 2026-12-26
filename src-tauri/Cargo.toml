@@ -35,6 +35,7 @@ semver = "1"
 ring = "0.17"
 zeroize = "1"
 base64 = "0.22"
+dom_query = { version = "0.30", default-features = false }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

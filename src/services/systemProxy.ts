@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 
 /** 弹窗选择只作用于当前这次连接或开关，不写入本地偏好。 */
-export type SystemProxyChoice = 'auto' | 'manual'
+type SystemProxyChoice = 'auto' | 'manual'
 export const systemProxyPrompt = ref(false)
 let finish: ((choice: SystemProxyChoice) => void) | undefined
 

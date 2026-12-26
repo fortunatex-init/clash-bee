@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { rank, score, summarize } from '../src/features/nodes/arena.ts'
+import { podium, rank, score, summarize } from '../src/features/nodes/arena.ts'
 
 const ok = ms => ({ status: 204, ms })
 const timeout = { error: 'timeout' }
@@ -41,4 +41,20 @@ test('综合排名可达服务优先，单项按耗时，缺测排后，同分�
   assert.deepEqual(rank(rows, 0), [partial, best, tied, slower, error])
   assert.deepEqual(rank(rows, 1), [slower, best, tied, partial, error])
   assert.deepEqual(rows, [error, partial, slower, best, tied])
+})
+
+test('金银铜卡片与当前排序一致，缺测或未达不占名次', () => {
+  const rows = [
+    score('A', [sample(5), [timeout, denied, offline]]),
+    score('B', [sample(20), sample(32)]),
+    score('C', [sample(20), sample(32)]),
+    score('D', [[ok(0), ok(0), ok(1)], [denied, denied, denied]]),
+    score('E', [], 'unavailable'),
+  ]
+  const places = column => podium(rank(rows, column), column).map(({ name, ms }) => [name, ms])
+  assert.deepEqual(places(-1), [['B', 26], ['C', 26], ['D', 0]])
+  assert.deepEqual(places(0), [['D', 0], ['A', 5], ['B', 20]])
+  assert.deepEqual(places(1), [['B', 32], ['C', 32]])
+  assert.deepEqual(podium([rows[0]], 0).map(row => row.name), ['A'])
+  assert.deepEqual(podium([rows[4]], -1), [])
 })

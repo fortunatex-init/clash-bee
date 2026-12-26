@@ -20,13 +20,18 @@ pub(crate) struct Settings {
     server: Vec<u16>,
 }
 
-/// 自动发现和 PAC 可能按目标选择代理。手动配置需核对 HTTP、HTTPS 两种协议。
+/// 区分 Windows 自动检测、配置脚本和手动代理。自动配置会按目标选路，不能据此认定已接管。
 pub(super) fn classify_proxy(settings: &Settings, port: Option<u16>) -> &'static str {
-    if settings.flags & (PROXY_TYPE_AUTO_PROXY_URL | PROXY_TYPE_AUTO_DETECT) != 0 {
-        return "unknown";
-    }
+    let automatic = settings.flags & (PROXY_TYPE_AUTO_PROXY_URL | PROXY_TYPE_AUTO_DETECT) != 0;
     if settings.flags & PROXY_TYPE_PROXY == 0 {
-        return "off";
+        // 关闭手动代理后 Windows 仍可能保留旧地址，此时不检查该地址。
+        return if settings.flags & PROXY_TYPE_AUTO_PROXY_URL != 0 {
+            "pac"
+        } else if automatic {
+            "autoDetect"
+        } else {
+            "off"
+        };
     }
     let Ok(server) = String::from_utf16(&settings.server) else {
         return "unknown";
@@ -37,8 +42,9 @@ pub(super) fn classify_proxy(settings: &Settings, port: Option<u16>) -> &'static
             .rsplit_once(':')
             .is_some_and(|(host, value)| super::proxy_matches(host, value.parse().ok(), port))
     };
-    let matched = if server.contains('=') {
-        ["http", "https"].iter().all(|protocol| {
+    // 任一协议指向已停止的端口都要告警。只有两者均匹配且没有自动选路时才能确认接管。
+    let [http, https] = if server.contains('=') {
+        ["http", "https"].map(|protocol| {
             server
                 .split(';')
                 .filter_map(|item| item.split_once('='))
@@ -46,9 +52,15 @@ pub(super) fn classify_proxy(settings: &Settings, port: Option<u16>) -> &'static
                 .is_some_and(|(_, endpoint)| matches(endpoint))
         })
     } else {
-        matches(&server)
+        [matches(&server); 2]
     };
-    if matched { "matched" } else { "other" }
+    match (automatic, http, https) {
+        (true, false, false) => "automaticWithManual",
+        (true, _, _) => "automaticWithLocal",
+        (false, true, true) => "matched",
+        (false, false, false) => "other",
+        (false, _, _) => "partial",
+    }
 }
 
 /// WinTun 创建设备和写入路由需要提升后的令牌，不静默请求提权。
@@ -194,9 +206,61 @@ mod tests {
         );
         assert_eq!(
             state(PROXY_TYPE_PROXY, "http=127.0.0.1:7890;https=localhost:7891"),
-            "other"
+            "partial"
         );
-        assert_eq!(state(PROXY_TYPE_AUTO_PROXY_URL, ""), "unknown");
+        assert_eq!(state(PROXY_TYPE_AUTO_PROXY_URL, ""), "pac");
+    }
+
+    /// 模拟沙盒关闭手动代理后恢复的标志 9，以及自动配置与其他设置共存的情况。
+    #[test]
+    fn classify_automatic_connection() {
+        let state = |flags| {
+            classify_proxy(
+                &Settings {
+                    flags,
+                    server: "127.0.0.1:7890".encode_utf16().collect(),
+                },
+                Some(7890),
+            )
+        };
+        let auto = PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_DETECT;
+        assert_eq!(state(auto), "autoDetect");
+        assert_eq!(state(auto | PROXY_TYPE_AUTO_PROXY_URL), "pac");
+        assert_eq!(state(auto | PROXY_TYPE_PROXY), "automaticWithLocal");
+        assert_eq!(
+            state(PROXY_TYPE_AUTO_PROXY_URL | PROXY_TYPE_PROXY),
+            "automaticWithLocal"
+        );
+        assert_eq!(state(PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY), "matched");
+    }
+
+    /// 标志 11 是沙盒复现场景。自动配置不能掩盖手动代理，也不能把其他端口误判为残留。
+    #[test]
+    fn classify_manual_fallback_with_auto_proxy() {
+        let state = |server: &str, port| {
+            classify_proxy(
+                &Settings {
+                    flags: PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_DETECT | PROXY_TYPE_PROXY,
+                    server: server.encode_utf16().collect(),
+                },
+                port,
+            )
+        };
+        for server in [
+            "127.0.0.1:18971",
+            "http=localhost:18971;https=127.0.0.1:18974",
+            "HTTPS=LOCALHOST:18971",
+        ] {
+            assert_eq!(state(server, Some(18971)), "automaticWithLocal");
+            assert_eq!(state(server, None), "automaticWithManual");
+        }
+        for server in [
+            "127.0.0.1:18974",
+            "other.test:18971",
+            "socks=localhost:18971",
+        ] {
+            assert_eq!(state(server, Some(18971)), "automaticWithManual");
+        }
     }
 
     /// 仅验证真实 WinINet 查询、目标构造和测试保护，不写注册表。

@@ -2,9 +2,9 @@ import { computed, onMounted, onScopeDispose, ref, shallowReactive, shallowRef, 
 import { t } from '@/lib/i18n'
 import { client } from '@/services/client'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
-import { serviceLabels } from '@/features/overview/serviceSites'
+import { serviceItems } from '@/features/overview/serviceSites'
 import type { ServiceSites } from '@/types/globalConfig'
-import { rank, score, type Attempt, type Score } from './arena'
+import { podium, rank, score, type Attempt, type Score } from './arena'
 import { resolveGroupExit } from './catalog'
 import { useDelay } from './useDelay'
 
@@ -16,7 +16,7 @@ export function useArena() {
   const failure = ref('')
   const nodes = ref<string[]>([])
   const sites = ref<string[]>([])
-  const services = computed(() => new Map(serviceLabels(list.value)))
+  const services = computed(() => new Map(serviceItems(list.value).map(site => [site.id, site])))
   const tested = shallowReactive(new Map<string, Score>())
   const active = ref('')
   const finished = ref('')
@@ -107,12 +107,8 @@ export function useArena() {
   })
   const fastest = computed(() => sites.value.map((_, i) =>
     rows.value.reduce((best, row) => Math.min(row.cells[i]?.ms ?? Infinity, best), Infinity)))
-  const winner = computed(() => {
-    if (!finished.value) return
-    const best = rows.value[0]
-    const ms = column.value < 0 ? best?.average : best?.cells[column.value]?.ms
-    if (best && ms != null) return { ...best, ms }
-  })
+  /** 只有整轮完成才公布前三名，测试中或手动停止时不使用部分数据颁奖。 */
+  const leaders = computed(() => finished.value ? podium(rows.value, column.value) : [])
   return { list, services, failure, nodes, sites, selected, active, finished, tested, rows,
-    column, fastest, winner, load, start, stop }
+    column, fastest, leaders, load, start, stop }
 }

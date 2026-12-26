@@ -16,7 +16,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    outputs:
+      dependencies: ${{ steps.frontend.outputs.dependencies }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-frontend
+        id: frontend
+
   desktop:
+    needs: frontend
     name: ${{ matrix.os }} · native debug
     runs-on: ${{ matrix.os }}
     strategy:
@@ -34,40 +46,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-
-      # 从 package.json 的 packageManager 读取精确版本。
-      - uses: pnpm/action-setup@v6
-        with:
-          cache: true
-
-      - name: Install locked frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Linux WebKit, tray and shortcut dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config curl wget file libssl-dev \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libx11-dev libxcb1-dev
-
-      - name: Prepare native Rust toolchain
-        shell: bash
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          rustc -vV
+      - uses: ./.github/actions/native-frontend
       - uses: ./.github/actions/rust-cache
         with:
+          dependencies: ${{ needs.frontend.outputs.dependencies }}
           profile: debug
-      - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
 
-      # Tauri 的 beforeBuildCommand 会执行 vue-tsc 和 Vite，build.rs 校验 Mihomo 与 GEO。
+      # 仅覆盖本次 CI 的前端构建钩子，本地构建仍执行完整的 vue-tsc 和 Vite。
       - name: Build native desktop application
-        run: node node_modules/@tauri-apps/cli/tauri.js build --debug --no-bundle -- --locked
+        shell: bash
+        run: |
+          node node_modules/@tauri-apps/cli/tauri.js build --config '{"build":{"beforeBuildCommand":null}}' --debug --no-bundle -- --locked
 
       # --no-bundle 跳过 Windows 打包钩子，单独检查服务构建与签名流程。
       - name: Build Windows TUN service and sign the debug pair

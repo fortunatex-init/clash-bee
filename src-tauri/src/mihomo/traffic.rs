@@ -1,4 +1,5 @@
 //! 每个代理实例有自己的累计计数基线，历史按设置中的天数保留小时汇总。
+mod collection;
 pub(crate) mod history;
 pub(crate) mod icons;
 pub(crate) mod probe;

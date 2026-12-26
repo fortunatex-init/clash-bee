@@ -8,10 +8,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_assets import is_complete, version_of
+from release_assets import build_matrix, is_complete
 
 
 def main():
+    """一次查询确定发布目标，只有元数据缺失时直接进入汇总和签名。"""
     version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
     number = r"(?:0|[1-9][0-9]*)"
     if not re.fullmatch(rf"{number}\.{number}\.{number}(?:-rc\.[1-9][0-9]*)?", version):
@@ -35,6 +36,10 @@ def main():
         text=True,
         capture_output=True,
     )
+    assets = []
+    # 只有明确未找到 Release 才是首次发布。查询失败时不要误申请六台 runner。
+    if view.returncode != 0 and "release not found" not in view.stderr.lower():
+        raise SystemExit(view.stderr.strip() or "Cannot query existing release")
     if view.returncode == 0:
         assets = [asset["name"] for asset in json.loads(view.stdout).get("assets", [])]
         current = subprocess.check_output(
@@ -43,7 +48,7 @@ def main():
         ).strip()
         if current != sha:
             raise SystemExit("Existing release does not point to this commit")
-        if is_complete(version_of(tag), assets):
+        if is_complete(version, assets):
             raise SystemExit(f"Release {tag} already exists")
         print(f"Refilling incomplete release {tag}")
     status = subprocess.check_output(
@@ -52,8 +57,11 @@ def main():
     ).strip()
     if status not in {"identical", "ahead"}:
         raise SystemExit("Release commit is not on master")
+    matrix = build_matrix(version, assets)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
         file.write(f"tag={tag}\n")
+        file.write(f"matrix={json.dumps(matrix)}\n")
+    print("Platforms to build:", ", ".join(item["platform"] for item in matrix) or "metadata only")
 
 
 if __name__ == "__main__":

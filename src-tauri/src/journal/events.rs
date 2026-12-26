@@ -40,9 +40,7 @@ impl Command {
                 C::SaveYaml { .. } => ("保存订阅 YAML", "Save profile YAML"),
                 C::ExportYaml { .. } => ("导出订阅文件", "Export profile"),
                 C::Refresh { .. } => ("更新订阅", "Update profile"),
-                C::UpdateAddress { .. } => ("修改订阅地址", "Change subscription URL"),
                 C::UpdateProfile { .. } => ("修改订阅设置", "Change profile settings"),
-                C::Schedule { .. } => ("修改订阅更新周期", "Change profile update interval"),
                 C::Activate { .. } => ("切换订阅", "Switch profile"),
                 C::Delete { .. } => ("删除订阅", "Delete profile"),
                 C::Language { .. } => ("切换界面语言", "Change interface language"),
@@ -116,7 +114,7 @@ impl Command {
                     }
                     "reloadConfigs" => ("重新加载内核配置", "Reload core configuration"),
                     "flushDns" | "flushFakeip" => ("清理内核缓存", "Flush core cache"),
-                    "configsGeo" | "upgradeGeo" => ("更新地理数据", "Update geographic data"),
+                    "upgradeGeo" => ("更新地理数据", "Update geographic data"),
                     "closeConnection" | "closeConnections" => {
                         ("断开代理连接", "Close proxy connections")
                     }

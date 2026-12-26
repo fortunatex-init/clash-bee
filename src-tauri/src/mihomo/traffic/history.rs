@@ -1,4 +1,5 @@
 //! 本机连接明细。连接属性单独保留，流量按小时分摊，不保存请求内容、凭据、程序路径或每秒采样点。
+mod short;
 #[cfg(test)]
 mod tests;
 use super::{
@@ -13,7 +14,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const STORAGE: &str = "无法读取或写入连接历史";
@@ -81,12 +82,21 @@ impl Recorder {
     ) -> Result<()> {
         let hour = (now / 3_600_000 * 3600) as u64;
         let mut batch = self.baseline.collect(snapshot, hour);
+        // 计数先且只使用原始快照。日志队列到事务提交后才消费，写入失败时下次重新配对。
+        let at = Instant::now();
+        let changes = self
+            .observations
+            .lock()
+            .map_err(|_| STORAGE)?
+            .collection
+            .prepare(snapshot, at);
         let result = access(local, |archive| {
             archive.prune(hour, crate::config::traffic_retention_hours())?;
             let tx = archive.db.transaction().map_err(|_| STORAGE)?;
             let next = self
-                .write(&tx, snapshot, now, hour, &batch)
+                .write(&tx, snapshot, now, hour, &batch, &changes)
                 .map_err(|_| STORAGE)?;
+            short::write(&tx, &changes).map_err(|_| STORAGE)?;
             let extra = batch.extra;
             if extra.up > 0 || extra.down > 0 {
                 tx.execute(
@@ -125,18 +135,29 @@ impl Recorder {
         if result.is_ok()
             && let Ok(mut recent) = self.observations.lock()
         {
-            recent.record(snapshot, &batch.amounts, std::time::Instant::now(), clear);
+            recent.commit(changes, snapshot, &batch.amounts, at, clear);
         }
         result
     }
 
-    /// 内核停止时补齐空闲连接的最后观测时间，不重复计量字节。
+    /// 停机时即使最后一次快照读取失败，也要提交剩余日志并补齐空闲连接的观测时间。
     pub(super) fn finish(&mut self, local: &Path) {
-        if self.active.is_empty() {
+        let tail = self
+            .observations
+            .lock()
+            .ok()
+            .map(|recent| {
+                recent
+                    .collection
+                    .prepare(&Snapshot::default(), Instant::now())
+            })
+            .unwrap_or_default();
+        if self.active.is_empty() && tail.added.is_empty() && tail.matched.is_empty() {
             return;
         }
         let result = access(local, |a| {
             let tx = a.db.transaction().map_err(|_| STORAGE)?;
+            short::write(&tx, &tail).map_err(|_| STORAGE)?;
             self.close(&tx, &HashMap::new()).map_err(|_| STORAGE)?;
             tx.commit().map_err(|_| STORAGE.into())
         });
@@ -169,6 +190,7 @@ impl Recorder {
         now: i64,
         hour: u64,
         batch: &super::Batch,
+        changes: &super::collection::Changes,
     ) -> rusqlite::Result<HashMap<String, Saved>> {
         let rows = snapshot.connections.as_deref().unwrap_or_default();
         let mut next = HashMap::with_capacity(rows.len());
@@ -179,8 +201,8 @@ impl Recorder {
         )?;
         let mut insert = tx.prepare_cached(
                 "INSERT INTO connections
-              (id,started,seen,process,product,network,host,ip,port,source,source_port,node,route,chains,rule,payload,download,upload,app_id)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              (id,started,seen,process,product,network,host,ip,port,source,source_port,node,route,chains,rule,payload,download,upload,app_id,seq)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
               ON CONFLICT(id) DO UPDATE SET seen=excluded.seen,
                 download=download+excluded.download,upload=upload+excluded.upload,
                 product=coalesce(nullif(excluded.product,''),connections.product),
@@ -220,11 +242,8 @@ impl Recorder {
                 .find(|v| !v.is_empty())
                 .unwrap_or_default();
             let node = row.chains.first().map(String::as_str).unwrap_or_default();
-            let route = match node {
-                "DIRECT" => "direct",
-                "" | "PASS" | "REJECT" | "REJECT-DROP" => "other",
-                _ => "proxy",
-            };
+            let route = route_kind(node);
+            let previous = short::replace(tx, changes, &row.id)?;
             let chains = json!(&row.chains).to_string();
             let amount = batch.amounts[&row.id];
             let seq: i64 = insert.query_row(
@@ -247,7 +266,8 @@ impl Recorder {
                     safe(&row.rule_payload),
                     amount.down,
                     amount.up,
-                    owner.key
+                    owner.key,
+                    previous
                 ],
                 |r| r.get(0),
             )?;
@@ -277,6 +297,15 @@ impl Recorder {
         }
         self.close(tx, &next)?;
         Ok(next)
+    }
+}
+
+/// 两种来源按同一链首判定出口，拒绝或未知路径不算代理。
+fn route_kind(node: &str) -> &'static str {
+    match node {
+        "DIRECT" => "direct",
+        "" | "PASS" | "REJECT" | "REJECT-DROP" => "other",
+        _ => "proxy",
     }
 }
 
@@ -320,7 +349,7 @@ pub(crate) fn prune(local: &Path, cutoff: i64) -> Result<()> {
 }
 
 /// 时间是本地日历转换的 Unix 毫秒，结束时间不含在内。翻页时固定最大序号，排除新连接。
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Filter {
     start: Option<i64>,
@@ -356,6 +385,8 @@ fn open_reader(local: &Path) -> Result<Option<Connection>> {
     Ok(Some(db))
 }
 
+mod paging;
+pub(crate) use paging::Pages;
 mod replay;
 pub(crate) mod sandbox;
 
@@ -446,28 +477,36 @@ pub(crate) fn simulation_apps(local: &Path, seen_ms: i64, hour_s: i64) -> Result
     ))
 }
 
-/// 缩短窗口立即影响查询，数据库清理失败也不会展示过期数据。
-pub(crate) fn query(local: &Path, filter: Filter, cutoff: i64) -> Result<Value> {
-    let failed = FAILED.load(Ordering::Relaxed);
-    let Some(db) = open_reader(local)? else {
-        return Ok(
-            json!({"rows":[],"total":0,"download":0,"upload":0,"targets":0,"snapshot":0,"failed":failed}),
-        );
-    };
-    scan(&db, filter, cutoff, failed).map_err(|_| STORAGE.into())
+impl Pages {
+    /// 每次读取使用独立事务，翻页期间不占用数据库连接或阻塞后台采样。
+    pub(crate) fn query(&self, local: &Path, filter: Filter, cutoff: i64) -> Result<Value> {
+        let failed = FAILED.load(Ordering::Relaxed);
+        let Some(db) = open_reader(local)? else {
+            return Ok(
+                json!({"rows":[],"total":0,"download":0,"upload":0,"targets":0,"snapshot":0,"failed":failed}),
+            );
+        };
+        let tx = db.unchecked_transaction().map_err(|_| STORAGE)?;
+        scan(&tx, filter, cutoff, failed, self, true).map_err(|_| STORAGE.into())
+    }
 }
 
 /// 统计、明细与流向共用筛选条件。流向按完整路径汇总，避免把同一出口上的无关连接串联。
-fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Result<Value> {
-    let tx = db.unchecked_transaction()?;
+fn scan(
+    tx: &Connection,
+    mut f: Filter,
+    cutoff: i64,
+    failed: bool,
+    pages: &Pages,
+    allow_cursor: bool,
+) -> rusqlite::Result<Value> {
     let snapshot = match f.snapshot {
         Some(id) => id,
         None => tx.query_row("SELECT coalesce(max(seq),0) FROM connections", [], |row| {
             row.get::<_, i64>(0)
         })?,
     };
-    // 全部日期是最常用的查询。确认没有尚待清理的分段后，直接用同一事务维护的累计列，
-    // 避免每次翻页都对整个保留窗口的小时分段做两次分组。
+    // 仅当覆盖全部分段时才能使用累计列，缩短保留期后尚未清理的分段也要排除。
     let start = cutoff.max(f.start.unwrap_or(0));
     let end = f.end.unwrap_or(i64::MAX);
     let whole = !f.replay
@@ -479,20 +518,11 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
             [start / 1000],
             |r| r.get::<_, bool>(0),
         )?;
-    let source = if whole {
-        "(SELECT *,seen AS observed,download AS received,upload AS sent FROM connections WHERE seen>=?1 AND seen<?2)"
-    } else {
-        "connections JOIN (
-        SELECT seq AS ref,max(seen) AS observed,sum(download) AS received,sum(upload) AS sent
-        FROM connection_hours WHERE hour>=?1/3600000*3600 AND hour<=(?2-1)/3600000*3600
-        AND seen>=?1 AND seen<?2 AND seq<=?3 GROUP BY seq
-      ) ON seq=ref"
-    };
     // 旧记录没有归属字段。读取时按内核 DNS 证据补上标识，不改写已保存的历史。
     let dns = "process='' AND source='' AND source_port IN ('','0') AND app_id=''";
     let product = format!("CASE WHEN {dns} AND product='' THEN '内核 DNS' ELSE product END");
     let app_id = format!("CASE WHEN {dns} THEN 'core:dns' ELSE app_id END");
-    let conditions = format!("seq<=?3
+    let conditions = format!("connections.seq<=?3
       AND (?4='' OR network=?4) AND (?5='' OR route=?5)
       AND (?6='' OR instr(lower(process),lower(?6)) OR instr(lower(product),lower(?6))
         OR instr(lower(host||':'||port),lower(?6)) OR instr(ip,?6) OR instr(source||':'||source_port,?6)
@@ -579,7 +609,13 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         result["rows"] = Value::Array(rows);
         return Ok(result);
     }
-    let predicate = format!(" FROM {source} WHERE {conditions}");
+    // 页码只决定读取位置，不属于筛选条件。刷新请求没有快照，始终重新统计。
+    let requested = i64::from(std::mem::take(&mut f.page).saturating_sub(1)) * PAGE;
+    let cached = if allow_cursor {
+        pages.adjacent(&f, start, requested)
+    } else {
+        None
+    };
     let args = params![
         start,
         end,
@@ -589,44 +625,35 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         f.query.trim(),
         aliases
     ];
-    let summary = format!(
-        "SELECT count(*),coalesce(sum(received),0),coalesce(sum(sent),0),
-         count(DISTINCT host){predicate}"
+    let summary = match cached {
+        Some((summary, _)) => summary,
+        None => paging::summarize(tx, &f, whole, &conditions, args)?,
+    };
+    let offset = requested.min((summary.total - 1).max(0) / PAGE * PAGE);
+    let predicate = paging::predicate(
+        &conditions,
+        whole,
+        f.flow,
+        summary,
+        offset,
+        cached.map(|(_, cursor)| cursor),
     );
-    let (total, download, upload, targets): (i64, i64, i64, i64) =
-        tx.query_row(&summary, args, |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
-    // 未采样到明细的流量仅进入无条件总量。搜索或筛选出口、协议时绝不猜测来源。
-    let (other_down, other_up): (i64, i64) =
-        if f.query.trim().is_empty() && f.protocol.is_empty() && f.route.is_empty() {
-            tx.query_row(
-                "SELECT coalesce(sum(down)+max(0,sum(legacy_down)),0),
-            coalesce(sum(up)+max(0,sum(legacy_up)),0) FROM history_extra
-            WHERE hour*1000>=? AND hour*1000<?",
-                params![start, end],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?
-        } else {
-            (0, 0)
-        };
-    let offset = (i64::from(f.page.saturating_sub(1)) * PAGE).min((total - 1).max(0) / PAGE * PAGE);
     // 仅插入固定 SQL 片段和已约束的数值。列表分页，图表读取全部命中路径。
     // 首次升级后可能尚未开始采样。旧库只读查询不创建表，也不以当前订阅回填历史。
     let has_hits = !f.flow && tx.table_exists(None, "connection_rule_hits")?;
     let sql = if f.flow && f.routing {
         format!(
-            "SELECT process,{product},'',node,sum(received),sum(sent),count(*),{app_id}{predicate}
+            "SELECT process,{product},'',node,sum(received),sum(sent),count(*),{app_id},sum(id GLOB 'log:*'){predicate}
             GROUP BY process,{product},node,{app_id}"
         )
     } else if f.flow {
         format!(
-            "SELECT process,{product},host,node,sum(received),sum(sent),count(*),{app_id}{predicate}
+            "SELECT process,{product},host,node,sum(received),sum(sent),count(*),{app_id},sum(id GLOB 'log:*'){predicate}
             GROUP BY process,{product},host,node,{app_id}"
         )
     } else {
         format!("SELECT process,{product},host,node,received,sent,1,id,started,observed,ip,port,source,source_port,network,chains,rule,payload,{app_id},seq
-         {predicate} ORDER BY started DESC,seq DESC LIMIT {PAGE} OFFSET {offset}")
+         {predicate} ORDER BY started DESC,seq DESC")
     };
     // 在分页后关联，汇总与流向查询不付出连接规则表的额外成本。
     let sql = if has_hits {
@@ -638,6 +665,7 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
     let mut statement = tx.prepare(&sql)?;
     let mut cursor = statement.query(args)?;
     let mut rows = Vec::new();
+    let mut bounds = None;
     while let Some(row) = cursor.next()? {
         let text = |i: usize| row.get::<_, String>(i);
         let num = |i: usize| row.get::<_, i64>(i);
@@ -645,9 +673,14 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
             "appId":text(if f.flow {7}else{18})?, "download":num(4)?,"upload":num(5)?,"count":num(6)?});
         if f.flow {
             item["chains"] = json!([text(3)?]);
+            item["logOnly"] = json!(num(8)?);
         } else {
-            item["id"] = json!(text(7)?);
-            item["started"] = json!(num(8)?);
+            let key = (num(8)?, num(19)?);
+            bounds.get_or_insert((key, key)).1 = key;
+            let id = text(7)?;
+            item["logOnly"] = json!(usize::from(id.starts_with("log:")));
+            item["id"] = json!(id);
+            item["started"] = json!(key.0);
             item["seen"] = json!(num(9)?);
             let meta = &mut item["metadata"];
             meta["destinationIP"] = json!(text(10)?);
@@ -664,6 +697,24 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         }
         rows.push(item);
     }
+    // 采样期间应用或出口归属可能改变。游标读到的条数与快照不符时，按当前事务重新定位。
+    if cached.is_some() && rows.len() as i64 != (summary.total - offset).min(PAGE) {
+        f.page = (offset / PAGE + 1) as u32;
+        return scan(tx, f, cutoff, failed, pages, false);
+    }
+    if let Some((first, last)) = bounds {
+        f.snapshot = Some(snapshot);
+        pages.remember(f, start, offset, summary, first, last);
+    }
+    let paging::Summary {
+        total,
+        download,
+        upload,
+        targets,
+        other_down,
+        other_up,
+        ..
+    } = summary;
     Ok(
         json!({"rows":rows,"snapshot":snapshot,"total":total,"download":download+other_down,"extraDownload":other_down,
         "upload":upload+other_up,"extraUpload":other_up,"targets":targets,"page":offset/PAGE+1,"pageSize":PAGE,"failed":failed}),

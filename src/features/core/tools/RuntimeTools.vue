@@ -156,7 +156,9 @@ async function apply(field: Field) {
 
 /** 重载和重启都可能打断连接，用户确认后才发送请求。 */
 async function confirmAction(restart: boolean) {
-  const title = restart ? t('重启内核', 'Restart core') : t('重新加载', 'Reload')
+  const title = restart
+    ? t('保留临时配置并重启', 'Restart with session settings')
+    : t('恢复已保存的配置', 'Restore saved settings')
   if (
     await prompt.value?.ask(
       title,
@@ -184,17 +186,17 @@ onMounted(() => run('configs'))
       </button>
       <span class="tool-grow" />
       <button class="tool-button" :disabled="!!pending" @click="confirmAction(false)">
-        <FileClock :size="15" />{{ t('重新加载', 'Reload') }}
+        <FileClock :size="15" />{{ t('恢复已保存的配置', 'Restore saved settings') }}
       </button>
       <button class="tool-button" :disabled="!!pending" @click="confirmAction(true)">
-        <RotateCw :size="15" />{{ t('重启内核', 'Restart core') }}
+        <RotateCw :size="15" />{{ t('保留临时配置并重启', 'Restart with session settings') }}
       </button>
     </div>
     <p class="tool-note">
       {{
         t(
-          '这里的修改仅在当前会话中生效。重新加载配置将恢复订阅和已保存的本地设置。',
-          'Changes apply to this session only. Reload to restore your subscription and saved local settings.',
+          '修改仅在当前会话中生效。恢复已保存的配置会重新读取订阅和本地设置，清除临时修改。',
+          'Changes apply to this session only. Restoring saved settings reloads the subscription and local settings and clears temporary changes.',
         )
       }}
     </p>

@@ -1,5 +1,7 @@
-//! 从用户已保存的列表检测服务，只经当前 Mihomo 的 HTTP 入口发送，不跟随跳转。
+//! 从用户已保存的列表检测服务。图标和测速共用代理入口，只有图标单独解析跳转。
+mod icon;
 use super::{Result, STATE, check};
+pub(crate) use icon::fetch_icon;
 use reqwest::{Proxy, Url, blocking::Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +16,7 @@ pub struct Site {
     /// 内置标识保持兼容，自定义项使用 UUID，名称或地址修改后仍能定位。
     pub id: String,
     pub name: String,
-    /// 保存时验证，仅用户主动检测时请求，不进入结果和日志。
+    /// 仅主动检测时请求完整地址，图标只使用站点来源，不带检测路径或参数。
     pub url: String,
 }
 

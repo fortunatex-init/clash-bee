@@ -76,6 +76,11 @@ export function describe(item: Check, data: Report, system: boolean, tun: boolea
     case 'ports':
       return portReport(data.ports ?? [], !!running, tun)
     case 'system':
+      // 自动选路也可能回退到手动代理。停机时只要一个协议仍指向本机端口，就提示核查。
+      if (!running && (state === 'automaticWithLocal' || state === 'partial')) {
+        return result('issue', t('内核已停止，手动代理仍指向端口 ', 'Core stopped but a manual proxy still points to port ') + port,
+          t('请核对 Windows 的 HTTP 和 HTTPS 手动代理设置，确认该端口是否仍由其他程序使用。', 'Check the manual HTTP and HTTPS proxy settings in Windows and whether another app uses this port.'))
+      }
       // dconf 只能核对桌面配置，无法证明各应用会采用它。停机后仍应提示残留端口。
       if (state === 'dconfMatched' && running) return result('unknown',
         t('dconf 已指向本机端口 ', 'dconf points to local port ') + port,
@@ -86,6 +91,18 @@ export function describe(item: Check, data: Report, system: boolean, tun: boolea
             t('请在系统设置中核对该端口是否由其他程序使用。', 'Check whether another app is using this port.'))
       if (running && system && !port) return result('issue', t('没有可用的 HTTP 入口', 'No HTTP endpoint'),
         t('请启用监听本机回环地址的混合或 HTTP 端口。', 'Enable a loopback mixed or HTTP port.'), 'mixed-port')
+      // Windows 的自动设置可按目标选路。只有运行中要求接管时才将偏差计为异常。
+      if (state === 'autoDetect' || state === 'pac' || state === 'automaticWithManual' || state === 'automaticWithLocal') {
+        const label = state === 'autoDetect' ? t('手动代理已关闭，自动检测已开启', 'Manual proxy is off, automatic detection is on')
+          : state === 'pac' ? t('手动代理已关闭，已启用 PAC 脚本', 'Manual proxy is off, a PAC script is enabled')
+          : t('自动配置和手动代理均已开启', 'Automatic and manual proxy settings are both enabled')
+        return system && running
+          ? result('issue', label, t('系统代理设置与 Bee 的接管配置不一致，请检查 Windows 代理设置。', 'The proxy settings differ from Bee’s configuration. Check Windows proxy settings.'))
+          : result('skipped', label, t('Windows 可能根据访问地址选择代理。可在连接管理中核对实际流量。', 'Windows may choose a proxy per destination. Check traffic in Connections.'))
+      }
+      if (state === 'partial') return result(system && running ? 'issue' : 'skipped',
+        t('仅部分协议指向本机端口 ', 'Only some protocols point to local port ') + port,
+        t('请核对 Windows 的 HTTP 和 HTTPS 手动代理设置。', 'Check the manual HTTP and HTTPS proxy settings in Windows.'))
       if (state === 'other') return result(system && running ? 'issue' : 'skipped',
         t('系统代理指向其他地址', 'System proxy points elsewhere'),
         t('请检查系统代理设置及其他代理程序。诊断不会接管代理。', 'Review proxy settings and other proxy apps. This check never takes over.'))

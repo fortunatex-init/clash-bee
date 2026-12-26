@@ -63,18 +63,11 @@ export function useTrayPanel(blocked: Ref<boolean>, pending: Ref<boolean>, revea
     }
   })
 
-  /** 仅公开已启用的本机代理入口。仅使用 TUN 时没有可复制地址。 */
-  const addresses = computed(() => {
-    const ports = traffic.live?.ports
-    if (!ports || traffic.failure) return []
-    return ['mixed-port', 'port', 'socks-port'].flatMap(key => {
-      const port = ports[key]
-      if (!Number.isInteger(port) || port <= 0 || port > 65535) return []
-      const protocol = key === 'socks-port' ? 'socks5' : 'http'
-      return [{ label: key === 'mixed-port' ? t('混合', 'Mixed') : protocol.toUpperCase(),
-        address: protocol + '://127.0.0.1:' + port }]
-    })
-  })
+  /** 托盘复制完整代理 URL，混合入口沿用 HTTP，首页只展示主机和端口。 */
+  const addresses = computed(() => traffic.ports.map(({ key, label, address }) => {
+    const socks = key === 'socks-port'
+    return { label: socks ? 'SOCKS5' : label, address: (socks ? 'socks5://' : 'http://') + address }
+  }))
 
   const snapshot = computed(() => {
     if (!store.panelVisible) return

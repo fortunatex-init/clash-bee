@@ -83,7 +83,10 @@ export function saveCollection(id: string, revision: string, change: CollectionC
 }
 
 /** 分流工作区与节点弹窗共用版本和提交逻辑，列表不接收节点与提供者的敏感字段。 */
-export type RuleIndex = Pick<CollectionView, 'rules' | 'sub-rules' | 'rule-providers' | 'revision'>
+export type RuleIndex = Pick<CollectionView, 'rules' | 'sub-rules' | 'rule-providers' | 'revision'> & {
+  /** 仅包含生效主规则的顺序摘要，用于核对运行实例。 */
+  ruleOrder: string
+}
 /** 首次打开只读列表，保存后返回新版本的同一份列表。 */
 export function ruleIndex(id: string, revision?: string, change?: CollectionChange) {
   return access<RuleIndex>(id, 'ruleIndex', revision, change)

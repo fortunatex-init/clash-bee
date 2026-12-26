@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read},
     sync::LazyLock,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const INVALID: &str = "内核接口参数无效";
@@ -146,22 +146,13 @@ fn route(base: &str, call: &Call) -> Result<Route> {
         "version" => (Method::GET, "version".into()),
         "traffic" => (Method::GET, "traffic".into()),
         "memory" => (Method::GET, "memory".into()),
-        "logs" => (Method::GET, "logs".into()),
         "flushFakeip" => (Method::POST, "cache/fakeip/flush".into()),
         "flushDns" => (Method::POST, "cache/dns/flush".into()),
         "configs" => (Method::GET, "configs".into()),
-        "configsGeo" | "upgradeGeo" => {
+        "upgradeGeo" => {
             // 只使用内核自己的 GEO 来源和工作目录。
             body = Some(json!({"path":"","payload":""}).to_string());
-            (
-                Method::POST,
-                if op == "configsGeo" {
-                    "configs/geo"
-                } else {
-                    "upgrade/geo"
-                }
-                .into(),
-            )
+            (Method::POST, "upgrade/geo".into())
         }
         "dns" => (Method::GET, "dns/query".into()),
         "getStorage" => (Method::GET, format!("storage/{}", key()?)),
@@ -227,17 +218,6 @@ fn route(base: &str, call: &Call) -> Result<Route> {
     let mut url = Url::parse(&format!("{base}/{path}")).map_err(|_| INVALID)?;
     let mut timeout = Duration::from_secs(8);
     match op {
-        "logs" => {
-            let level = name(a, "level")?;
-            if !matches!(level, "info" | "warning" | "error" | "debug") {
-                return Err(INVALID.into());
-            }
-            url.query_pairs_mut().append_pair("level", level);
-            if a["structured"].as_bool().ok_or(INVALID)? {
-                url.query_pairs_mut().append_pair("format", "structured");
-            }
-            timeout = Duration::from_millis(900);
-        }
         "dns" => {
             let kind = name(a, "type")?.to_ascii_uppercase();
             if !kind.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
@@ -256,11 +236,9 @@ fn route(base: &str, call: &Call) -> Result<Route> {
                 .append_pair("interval", &interval.to_string());
         }
         "groupDelay" | "proxyDelay" | "providerDelay" => timeout = delay(&mut url, a, op)?,
-        "configsGeo"
-        | "upgradeGeo"
-        | "updateProxyProvider"
-        | "updateRuleProvider"
-        | "healthProvider" => timeout = Duration::from_secs(55),
+        "upgradeGeo" | "updateProxyProvider" | "updateRuleProvider" | "healthProvider" => {
+            timeout = Duration::from_secs(55)
+        }
         _ => (),
     }
     Ok(Route {
@@ -307,33 +285,6 @@ fn live_frame(op: &str, response: impl Read) -> Result<Value> {
     }
 }
 
-/// 只保留采样窗口内完整的 JSON 行，超时表示当前窗口结束，空闲时返回空数组。
-fn log_window(response: impl Read, deadline: Instant) -> Result<Value> {
-    let mut input = BufReader::new(response.take(MAX_RESPONSE as u64));
-    let mut rows = Vec::new();
-    let mut line = Vec::new();
-    while Instant::now() < deadline {
-        line.clear();
-        match input.read_until(b'\n', &mut line) {
-            Ok(0) => break,
-            Ok(_) if line.last() != Some(&b'\n') => break,
-            Ok(_) => rows.push(serde_json::from_slice::<Value>(&line).map_err(|_| MALFORMED)?),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::TimedOut
-                    || Instant::now() >= deadline
-                    || error
-                        .get_ref()
-                        .and_then(|e| e.downcast_ref::<reqwest::Error>())
-                        .is_some_and(reqwest::Error::is_timeout) =>
-            {
-                break;
-            }
-            Err(_) => return Err(UNAVAILABLE.into()),
-        }
-    }
-    Ok(Value::Array(rows))
-}
-
 /// pprof 索引返回 HTML，其余报告通过 debug=1 返回纯文本；不把内核 HTML 注入 WebView。
 fn profile_text(bytes: &[u8]) -> Result<Value> {
     let report = std::str::from_utf8(bytes).map_err(|_| MALFORMED)?;
@@ -357,12 +308,10 @@ fn profile_text(bytes: &[u8]) -> Result<Value> {
     ))
 }
 
-/// 完整响应和持续推送的接口分开读取；204、零长度正文统一映射为空结果。
-fn decode(op: &str, response: impl Read, deadline: Instant) -> Result<Value> {
-    match op {
-        "logs" => return log_window(response, deadline),
-        "memory" | "traffic" => return live_frame(op, response),
-        _ => (),
+/// 流量和内存只取有效采样帧，其他操作读取完整响应。日志由 journal 独立采集。
+fn decode(op: &str, response: impl Read) -> Result<Value> {
+    if matches!(op, "memory" | "traffic") {
+        return live_frame(op, response);
     }
     let mut bytes = Vec::new();
     response
@@ -516,7 +465,6 @@ pub(crate) fn request(client: &Client, base: &str, secret: &str, call: &Call) ->
         timeout,
     } = route(base, call)?;
     let op = call.op.as_str();
-    let deadline = Instant::now() + timeout;
     let mut request = client
         .request(method, url)
         .bearer_auth(secret)
@@ -528,8 +476,6 @@ pub(crate) fn request(client: &Client, base: &str, secret: &str, call: &Call) ->
     }
     let response = match request.send() {
         Ok(response) => response,
-        // 日志流在出现第一条日志前不会发响应头。
-        Err(error) if error.is_timeout() && op == "logs" => return Ok(json!([])),
         Err(error) if error.is_timeout() => return Err(TIMEOUT.into()),
         Err(_) => return Err(UNAVAILABLE.into()),
     };
@@ -540,7 +486,7 @@ pub(crate) fn request(client: &Client, base: &str, secret: &str, call: &Call) ->
     if status == StatusCode::NO_CONTENT {
         return Ok(Value::Null);
     }
-    let mut value = decode(op, response, deadline)?;
+    let mut value = decode(op, response)?;
     sanitize(
         &mut value,
         op,
@@ -586,17 +532,15 @@ mod tests {
         let common = json!({
             "name":"demo","provider":"daily","key":"test","value":false,"id":"abc",
             "choice":"selected","url":"https://example.test/a?b=1&c=2","timeout":5000,
-            "level":"warning","structured":true,"type":"a","profile":"heap","disabled":{"0":true}
+            "type":"a","profile":"heap","disabled":{"0":true}
         });
         for (op, verb, path) in [
-            ("logs", "GET", "/logs"),
             ("traffic", "GET", "/traffic"),
             ("memory", "GET", "/memory"),
             ("version", "GET", "/version"),
             ("flushFakeip", "POST", "/cache/fakeip/flush"),
             ("flushDns", "POST", "/cache/dns/flush"),
             ("configs", "GET", "/configs"),
-            ("configsGeo", "POST", "/configs/geo"),
             ("upgradeGeo", "POST", "/upgrade/geo"),
             ("groups", "GET", "/group"),
             ("group", "GET", "/group/demo"),
@@ -663,6 +607,7 @@ mod tests {
             ("upgrade", Value::Null),
             ("upgrade/ui", Value::Null),
             ("restart", Value::Null),
+            ("logs", json!({"level":"warning","structured":true})),
             ("proxy", json!({"name":".."})),
             ("proxy", json!({"name":"."})),
             ("closeConnection", json!({"id":""})),
@@ -700,27 +645,10 @@ mod tests {
 
     #[test]
     fn reads_complete_samples_without_exposing_credentials() {
-        let deadline = Instant::now() + Duration::from_secs(5);
         let sample = b"{\"inuse\":0}\n{\"inuse\":8234}\n";
-        assert_eq!(
-            decode("memory", sample.as_slice(), deadline).unwrap()["inuse"],
-            8234
-        );
-        assert_eq!(
-            decode("traffic", sample.as_slice(), deadline).unwrap()["inuse"],
-            0
-        );
-        let events = b"{\"message\":\"ok\"}\n{\"message\":\"a\"}\n{\"partial\":";
-        assert_eq!(
-            decode("logs", events.as_slice(), deadline)
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(decode("logs", &[][..], deadline).unwrap(), json!([]));
-        assert_eq!(decode("gc", &[][..], deadline).unwrap(), Value::Null);
+        assert_eq!(decode("memory", sample.as_slice()).unwrap()["inuse"], 8234);
+        assert_eq!(decode("traffic", sample.as_slice()).unwrap()["inuse"], 0);
+        assert_eq!(decode("gc", &[][..]).unwrap(), Value::Null);
         let mut logs = json!([{"message":"Authorization: Bearer abc https://site.test/token?a=b 127.0.0.1:12 tok123","fields":[{"secret":"private"}]}]);
         sanitize(&mut logs, "logs", "127.0.0.1:12", "tok123");
         for secret in ["abc", "site.test", "127.0.0.1", "tok123", "private"] {

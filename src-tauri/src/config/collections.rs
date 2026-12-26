@@ -510,7 +510,13 @@ pub(super) fn rule_index(
         return Ok(json!({"item": item}));
     }
     let rows = editor_rows(data, patch, &["rules", "rule-providers", "sub-rules"])?;
-    let mut result = json!({"rules": rows["rules"]});
+    let order = super::enhancements::rule_order(
+        rows["rules"]
+            .iter()
+            .filter(|row| row.active())
+            .map(|row| &row.value),
+    );
+    let mut result = json!({"rules": rows["rules"], "ruleOrder": order});
     for key in ["rule-providers", "sub-rules"] {
         let mut list = Vec::new();
         for item in &rows[key] {
@@ -818,6 +824,16 @@ mod tests {
         )
         .unwrap();
         let index = rule_index(&raw, &patch, None).unwrap();
+        // 已删除行仍在编辑器中展示，但不再占用内核索引。两条相同规则只删除了第一条。
+        let mut running = raw.clone();
+        apply(&mut running, &patch).unwrap();
+        let order = |data: &Value| {
+            crate::config::enhancements::rule_order(data["rules"].as_array().unwrap().iter())
+        };
+        assert_eq!(index["ruleOrder"], order(&running));
+        assert_ne!(index["ruleOrder"], order(&raw));
+        running["rules"].as_array_mut().unwrap().reverse();
+        assert_ne!(index["ruleOrder"], order(&running));
         assert_eq!(index["rules"][0]["source"], "deleted");
         assert_eq!(index["rules"][1]["id"], full["rules"][1]["id"]);
         assert_eq!(index["sub-rules"][0]["value"]["count"], 1);

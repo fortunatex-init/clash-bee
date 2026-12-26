@@ -1,19 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import {
-  Activity,
   ArrowDownToLine,
-  ArrowUpRight,
   Bug,
-  Cable,
   ChevronRight,
   Database,
   Globe2,
-  Layers,
-  ListTree,
   Power,
-  Route,
   Settings2,
   Wrench,
   X,
@@ -21,46 +14,32 @@ import {
 import { t } from '@/lib/i18n'
 import { useTraffic } from '@/features/traffic/store'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
-import LiveTools from './LiveTools.vue'
-import NetworkTools from './NetworkTools.vue'
 import RuntimeTools from './RuntimeTools.vue'
 import MaintenanceTools from './MaintenanceTools.vue'
 import './tools.css'
 
-/** 按运行信息、转发管理和内核维护分组，界面不要求用户了解控制器地址或请求格式。 */
+/** 节点和规则操作归属各自的运行详情，这里只保留内核维护工具。 */
 const sections = computed(
   () =>
     [
-      { id: 'status', title: t('运行状态', 'Overview'), icon: Activity },
-      { id: 'proxies', title: t('策略与代理', 'Groups & proxies'), icon: Route },
-      { id: 'providers', title: t('代理集合', 'Proxy providers'), icon: Layers },
-      { id: 'rules', title: t('规则与集合', 'Rules & providers'), icon: ListTree },
       { id: 'dns', title: t('DNS 与缓存', 'DNS & cache'), icon: Globe2 },
-      { id: 'config', title: t('运行配置', 'Configuration'), icon: Settings2 },
+      { id: 'config', title: t('临时运行配置', 'Session settings'), icon: Settings2 },
       { id: 'updates', title: t('数据更新', 'Updates'), icon: ArrowDownToLine },
       { id: 'storage', title: t('内核存储', 'Core storage'), icon: Database },
       { id: 'debug', title: t('调试诊断', 'Diagnostics'), icon: Bug },
     ] as const,
 )
 type Section = (typeof sections.value)[number]['id']
-const current = ref<Section>('status')
+const current = ref<Section>(sections.value[0].id)
 const heading = computed(() => sections.value.find((s) => s.id === current.value)?.title)
 const traffic = useTraffic()
 const subscriptions = useSubscriptionStore()
 const dialog = ref<HTMLDialogElement>()
-const router = useRouter()
 const visible = ref(false)
 
-/** 先关闭当前工具和采样，再进入独立连接页。 */
-function openConnections() {
-  visible.value = false
-  dialog.value?.close()
-  void router.push({ name: 'connections' })
-}
-
-/** 弹窗关闭时卸载面板及其定时器。下次打开时只请求当前实例的数据。 */
+/** 每次打开都从首项开始，关闭时卸载当前面板。 */
 function open() {
-  current.value = 'status'
+  current.value = sections.value[0].id
   visible.value = true
   dialog.value?.showModal()
 }
@@ -75,7 +54,7 @@ function open() {
   >
     <Wrench :size="19" aria-hidden="true" />
     <strong>{{ t('内核工具', 'Core tools') }}</strong>
-    <span>{{ t('运行状态、连接与诊断', 'Status, connections and diagnostics') }}</span>
+    <span>{{ t('DNS、临时配置与诊断', 'DNS, session settings and diagnostics') }}</span>
     <ChevronRight :size="17" aria-hidden="true" />
   </button>
   <dialog ref="dialog" class="bee-tools" aria-labelledby="tools-title" @close="visible = false">
@@ -93,13 +72,9 @@ function open() {
     </header>
     <nav class="tools-menu" :aria-label="t('内核工具', 'Core tools')">
       <template v-for="item in sections" :key="item.id">
-        <hr v-if="item.id === 'proxies' || item.id === 'config'" />
+        <hr v-if="item.id === 'updates'" />
         <button :aria-current="current === item.id ? 'page' : undefined" @click="current = item.id">
           <component :is="item.icon" :size="17" aria-hidden="true" />{{ item.title }}
-        </button>
-        <button v-if="item.id === 'rules'" @click="openConnections">
-          <Cable :size="17" aria-hidden="true" />{{ t('连接管理')
-          }}<ArrowUpRight :size="15" class="ml-auto" aria-hidden="true" />
         </button>
       </template>
     </nav>
@@ -121,12 +96,6 @@ function open() {
           }}
         </p>
       </div>
-      <LiveTools v-else-if="current === 'status'" />
-      <NetworkTools
-        v-else-if="current === 'proxies' || current === 'providers' || current === 'rules'"
-        :section="current"
-        :key="current"
-      />
       <RuntimeTools v-else-if="current === 'config'" />
       <MaintenanceTools v-else :section="current" />
     </section>

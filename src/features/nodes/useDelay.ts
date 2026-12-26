@@ -1,5 +1,5 @@
 import { t } from '@/lib/i18n'
-import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
+import { computed, onScopeDispose, reactive, ref, shallowReactive, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { client } from '@/services/client'
 import { useNotice } from '@/composables/useNotice'
@@ -18,10 +18,16 @@ interface Progress {
   stopping: boolean
 }
 
+/** 每组只保留最后点击的目标，后续点击共享已经提交的写入和内核回读。 */
+interface NodeChoice {
+  member: string
+  saving?: Promise<boolean>
+}
+
 /** 组内按批测试，合并重复引用。不同组中同来源、同目标的节点共享最近一次结果。 */
 export const useDelay = defineStore('nodeDelay', () => {
   const store = useSubscriptionStore()
-  const { notify } = useNotice()
+  const { notice, notify } = useNotice()
   const globalMode = computed(() => store.mode === '全局')
   const directMode = computed(() => store.mode === '直连')
 
@@ -45,6 +51,8 @@ export const useDelay = defineStore('nodeDelay', () => {
   }
   const cache = useDelayCache(client, t)
   const pending = reactive(new Map<string, string>())
+  // 测速和切换各自显示进度。用对象引用区分连续点击同一组产生的新旧请求。
+  const switching = shallowReactive(new Map<string, NodeChoice>())
   const progress = ref<Progress>()
   // 一次测速批次只触发一次详情刷新，不把运行快照轮询当成新记录。
   const qualityRevision = ref(0)
@@ -58,24 +66,62 @@ export const useDelay = defineStore('nodeDelay', () => {
     return selected && group.proxies.includes(selected) ? selected : null
   }
 
-  /** 记录该代理组的手动选择，不改动其他组，也不强制开启系统代理。 */
-  async function choose(group: ProxyGroup, member: string) {
-    if (group.type !== 'select' || store.busy || restricted(member) || chosen(group) === member) return
-    if (!store.profile || !group.proxies.includes(member)) return
-    const id = store.profile.id
-    if (!(await store.chooseNode(group.name, member)) || store.profile?.id !== id) return
-    if (store.runtime && store.selected(group.name) !== member) {
-      notify(
-        t(
-          '内核尚未确认该选择，请查看当前选中项。',
-          'The core has not confirmed this choice. Check the current selection.',
-        ),
-      )
-      return
-    }
-    notify(globalMode.value ? t('已保存全局节点', 'Global proxy saved.') : t('已保存该组的选择'))
-    return true
+  let feedback = { choice: '', test: '' }
+
+  /** 选点和测速几乎同时完成时合并提示，已经消失或被替换的消息不再显示。 */
+  function report(kind: 'choice' | 'test', message: string) {
+    const text = () => [feedback.choice, feedback.test].filter(Boolean).join(' · ')
+    if (notice.value !== text()) feedback = { choice: '', test: '' }
+    feedback[kind] = message
+    notify(text())
   }
+
+  /** 同组重复点击不重复写入。改选时等正在进行的切换结束，只提交最后仍有效的目标。 */
+  async function choose(group: ProxyGroup, member: string) {
+    if (group.type !== 'select' || store.busy || restricted(member)) return
+    if (!store.profile || !group.proxies.includes(member)) return
+    const previous = switching.get(group.name)
+    if ((previous?.member ?? chosen(group)) === member) return
+    const choice: NodeChoice = { member, saving: previous?.saving }
+    switching.set(group.name, choice)
+    const current = () => switching.get(group.name) === choice
+    try {
+      if (choice.saving) {
+        const saved = await choice.saving
+        if (!current() || store.busy || restricted(member)) return
+        // 等待期间提供者可能移除了目标。点回原节点时也不能把前一次写入失败报成成功。
+        const latest = groups.value.find(item => item.name === group.name)
+        if (latest?.type !== 'select' || !latest.proxies.includes(member)) return
+        if (!saved && chosen(latest) === member) return
+      }
+      if (chosen(group) !== member) {
+        choice.saving = store.chooseNode(group.name, member)
+        if (!(await choice.saving) || !current()) return
+      }
+      if (store.runtime && store.selected(group.name) !== member) {
+        report(
+          'choice',
+          t(
+            '内核尚未确认该选择，请查看当前选中项。',
+            'The core has not confirmed this choice. Check the current selection.',
+          ),
+        )
+        return
+      }
+      report('choice', globalMode.value ? t('已保存全局节点', 'Global proxy saved.') : t('已保存该组的选择'))
+      return true
+    } finally {
+      if (current()) switching.delete(group.name)
+    }
+  }
+
+  /** 切换订阅、模式或内核后，旧请求不得继续提交排队的节点或覆盖新会话的提示。 */
+  function resetChoices() {
+    switching.clear()
+    feedback = { choice: '', test: '' }
+  }
+  watch([() => store.profile, () => store.runtime?.instance, () => store.mode], resetChoices, { flush: 'sync' })
+  onScopeDispose(resetChoices)
 
   /** 切换订阅、更新集合或销毁仓库时停止发起新批次，丢弃旧进程稍后返回的结果。 */
   function clear() {
@@ -162,7 +208,8 @@ export const useDelay = defineStore('nodeDelay', () => {
       }
       if (job && generation === run) {
         const available = names.slice(0, job.done).filter((n) => cache.delay(group, n) != null).length
-        notify(
+        report(
+          'test',
           job.stopping
             ? t(
                 `已停止测速，完成 ${job.done} / ${job.total}`,
@@ -189,7 +236,7 @@ export const useDelay = defineStore('nodeDelay', () => {
 
   return {
     measurementGroup, qualityRevision,
-    groups, globalMode, directMode, chosen, choose, restricted, targets,
+    groups, globalMode, directMode, chosen, choose, switching, restricted, targets,
     delay: cache.delay, details: cache.details, pending, progress, measure, stop,
   }
 })

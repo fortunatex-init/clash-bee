@@ -177,13 +177,14 @@ pub(crate) enum Action {
 
 /// 用连接管理的同一归属算法识别窗口。明文路径不发送给探针。
 #[cfg(windows)]
-fn identify(paths: Vec<String>) -> Vec<(App, String)> {
+fn identify(images: Vec<crate::platform::windows::parents::WindowImage>) -> Vec<(App, String)> {
     use crate::mihomo::applications::{file, window_owner};
     let mut ids = std::collections::HashSet::new();
-    paths
+    images
         .into_iter()
-        .filter_map(|path| {
-            let owner = window_owner(&path);
+        .filter_map(|image| {
+            let owner = window_owner(&image.path, image.host.as_deref());
+            let path = image.path;
             if owner.key.is_empty() || !ids.insert(owner.key.clone()) {
                 return None;
             }
@@ -211,8 +212,8 @@ fn windows() -> Vec<(App, String)> {
 /// 拾取只在用户释放准星时进行，失败时不沿用旧应用的结果。
 fn pick() -> Result<Value, String> {
     #[cfg(windows)]
-    if let Some(path) = crate::platform::windows::windows_list::pick()
-        && let Some((app, _)) = identify(vec![path]).pop()
+    if let Some(image) = crate::platform::windows::windows_list::pick()
+        && let Some((app, _)) = identify(vec![image]).pop()
     {
         return Ok(json!(app));
     }

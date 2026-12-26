@@ -22,7 +22,7 @@ export const defaultPageSize = pageSizes[0]
 export type LogPageSize = PageSize
 
 /** 固定启动页和最近访问页共用目标，仅记忆模式会跟随主导航更新。 */
-export interface StartupPage {
+interface StartupPage {
   page: PageName
   remember: boolean
 }

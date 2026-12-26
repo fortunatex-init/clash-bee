@@ -25,6 +25,18 @@ export interface Snapshot {
 export type ImportRequest =
   | { action: 'import'; address: string; name: string; route: Subscription['route'] }
   | { action: 'importFile'; content: string; name: string }
+
+/** 编辑订阅时只发送改动项，地址变更需携带原值以识别过期编辑。 */
+export interface ProfileChange {
+  id: string
+  route?: Subscription['route']
+  name?: string
+  original?: string
+  address?: string
+  /** 省略保留原周期，null 恢复跟随订阅，0 关闭自动更新。 */
+  minutes?: number | null
+}
+
 /** 一次只提交当前用户操作，未触碰的配置由 Rust 从磁盘保留。 */
 export type SelectionChange =
   | { kind: 'field'; key: FieldId; value: SettingValue }
@@ -109,6 +121,7 @@ type Request =
   | { action: 'traffic'; start?: number; end?: number }
   | { action: 'clearTraffic' }
   | { action: 'checkService'; site: string; instance: string }
+  | { action: 'serviceIcon'; site: string; instance: string }
   /** 每个节点单独测试，不能由界面提交临时网址、代理配置或端口。 */
   | { action: 'arenaTest'; run: string; id: string; name: string; provider?: string; sites: string[] }
   | { action: 'arenaStop'; run: string }
@@ -124,18 +137,7 @@ type Request =
   | { action: 'delayCache'; id: string; groups: Record<string, readonly string[]>
       providers: [string, string | undefined, string[]][] }
   | ImportRequest
-  | { action: 'schedule'; id: string; minutes: number | null }
-  | { action: 'updateAddress'; id: string; original: string; address: string }
-  | {
-      action: 'updateProfile'
-      id: string
-      route?: Subscription['route']
-      name?: string
-      original?: string
-      address?: string
-      /** null 表示恢复跟随订阅。 */
-      minutes?: number | null
-    }
+  | ({ action: 'updateProfile' } & ProfileChange)
   | { action: 'refresh' | 'activate' | 'delete' | 'readYaml' | 'shareLink' | 'exportYaml'; id: string }
   | { action: 'saveYaml'; id: string; original: string; content: string }
   | { action: 'preference'; key: BooleanPreference; value: boolean; adopt?: boolean }
@@ -176,6 +178,7 @@ function enqueue<T>(request: Request): Promise<T> {
     request.action === 'delay' ||
     request.action === 'nodeQuality' ||
     request.action === 'checkService' ||
+    request.action === 'serviceIcon' ||
     request.action === 'arenaTest' ||
     request.action === 'arenaStop' ||
     request.action === 'networkDiagnosis' ||
@@ -188,7 +191,7 @@ function enqueue<T>(request: Request): Promise<T> {
     request.action === 'ruleSandbox' ||
     request.action === 'exportLogs' ||
     (request.action === 'coreApi' &&
-      ['logs', 'traffic', 'memory', 'connections'].includes(request.call.op))
+      ['traffic', 'memory', 'connections'].includes(request.call.op))
   )
     return send<T>(request)
   const operation = previous.then(() => send<T>(request))

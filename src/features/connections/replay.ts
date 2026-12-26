@@ -1,5 +1,5 @@
 /** 只读取还原连接路径需要的字段，时间戳为 Unix 毫秒。 */
-export interface ReplayRecord {
+interface ReplayRecord {
   id: number
   started: number
   seen: number

@@ -12,6 +12,7 @@ import {
   ensureTunService,
   type Snapshot,
   type ImportRequest,
+  type ProfileChange,
   type SelectionChange,
 } from '@/services/client'
 import type { FieldId, SettingValue, Subscription, NodeSort, NodeNote, DelaySettings } from '@/types/subscription'
@@ -138,14 +139,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
   }
 
   /** 只提交本次改过的名称、地址、网络或周期，不切换订阅或重载内核。 */
-  async function updateProfile(change: {
-    id: string
-    route?: Subscription['route']
-    name?: string
-    original?: string
-    address?: string
-    minutes?: number | null
-  }) {
+  async function updateProfile(change: ProfileChange) {
     if (busy.value) throw new Error(t('正在处理订阅，请稍后再试'))
     busy.value = true
     try {

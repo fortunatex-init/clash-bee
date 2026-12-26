@@ -18,6 +18,7 @@ dist/
 coverage/
 *.tsbuildinfo
 *.log
+__pycache__/
 
 # 本机环境与打包签名材料
 .env

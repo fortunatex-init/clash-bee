@@ -1,0 +1,20 @@
+name: Prepare native frontend
+description: Restore this run's frontend and install the locked native Tauri CLI
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: frontend-${{ github.sha }}
+        path: dist
+    - shell: bash
+      run: test -s dist/index.html
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+    - uses: pnpm/action-setup@v6
+      with:
+        # 同平台检查与打包并行时由发布任务写入，避免两方竞争同一个缓存键。
+        cache: ${{ github.event_name != 'push' || github.workflow == 'Desktop release' }}
+    - shell: bash
+      run: pnpm install --frozen-lockfile

@@ -46,13 +46,14 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    /// 探针只从已脱敏的 info 消息读取路由结果，时间统一换算为 Unix 毫秒。
-    pub(crate) fn routes(&self) -> impl Iterator<Item = (i64, &str)> {
+    /// 保留微秒接收时间用于去重，临时提高级别才得到的路由不得进入普通历史。
+    pub(crate) fn routes(&self) -> impl Iterator<Item = (i64, &str, bool)> {
         self.entries
             .iter()
-            .chain(&self.probe)
-            .filter(|e| e.level == "info")
-            .map(|e| (e.received / 1000, e.message.as_str()))
+            .map(|e| (e, false))
+            .chain(self.probe.iter().map(|e| (e, true)))
+            .filter(|(e, _)| e.level == "info")
+            .map(|(e, private)| (e.received, e.message.as_str(), private))
     }
 
     /// 管道断流或积压丢弃时，不能把空批次当作没有新连接。
@@ -444,6 +445,20 @@ mod tests {
         assert_eq!(
             batch.probe.iter().map(|e| e.received).collect::<Vec<_>>(),
             [100, 200, 400]
+        );
+        // 普通路由可以补齐五分钟窗口，临时提高级别的批次只供操作录制。
+        assert_eq!(
+            batch
+                .routes()
+                .map(|(_, line, private)| (line, private))
+                .collect::<Vec<_>>(),
+            [
+                ("before", false),
+                ("after", false),
+                ("[TCP] only-probe", true),
+                ("[UDP] tail", true),
+                ("[TCP] private", true),
+            ]
         );
         let json = serde_json::to_string(&batch).unwrap();
         assert!(!json.contains("[TCP]") && !json.contains("[UDP]") && !json.contains("quiet"));

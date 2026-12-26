@@ -243,6 +243,7 @@ button b { position: absolute; font-size: 8px; top: 11px; }
 }
 .bar.past { background: color-mix(in srgb, var(--brand) 77%, var(--card)); }
 .cursor {
+  pointer-events: none;
   position: absolute;
   left: var(--progress);
   width: 2px;

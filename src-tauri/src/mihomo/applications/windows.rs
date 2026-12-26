@@ -352,11 +352,15 @@ fn icon_paths(
     (direct, host)
 }
 
-/// 窗口没有连接端点。后台直接读取本地版本，避免枚举时淘汰采样器的活动进程缓存。
-pub(crate) fn window_owner(path: &str) -> Owner {
+/// 窗口通过 PID 核实宿主，和连接采样使用相同的分类与图标策略，不污染采样缓存。
+pub(crate) fn window_owner(path: &str, host: Option<&str>) -> Owner {
     let version = product_names::read_product_name(path).unwrap_or_default();
-    let owner = classify(file("", path), path, &version, None);
-    let (direct, host) = icon_paths(&owner, path, &version, None);
+    let info = host
+        .and_then(product_names::read_product_name)
+        .unwrap_or_default();
+    let parent = host.map(|path| (path, &info));
+    let owner = classify(file("", path), path, &version, parent);
+    let (direct, host) = icon_paths(&owner, path, &version, parent);
     icons::observe(&owner, direct, host);
     owner
 }

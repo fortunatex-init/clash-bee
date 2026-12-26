@@ -12,7 +12,7 @@ import { probeAction } from '@/services/probe'
 import { describeNode } from '@/features/nodes/regions'
 import { bytes } from '@/features/traffic/store'
 import { route } from '@/features/connections/snapshot'
-import type { Application, Reading } from './types'
+import type { Application, FlowTotal, Reading } from './types'
 import ProbeRecorder from './ProbeRecorder.vue'
 import { useProbeRecording } from './useProbeRecording'
 
@@ -70,16 +70,24 @@ watch(() => selected.value ? (flows.value.length ? 'flows' : '') : (apps.value.l
   ], { duration: 370, delay: 105 + i * 48, easing: 'cubic-bezier(.2,.8,.25,1)', fill: 'backwards' }))
 }, { flush: 'post' })
 
-/** 分母是已观察到的总字节数。没有字节时不计算占比，也不把未判定路径算作代理。 */
+/** 占比只使用已采样字节，日志补到的连接单独计数，不分摊未归属流量。 */
 const totals = computed(() => {
-  const result = { direct: 0, proxy: 0, other: 0, bytes: 0, count: 0 }
+  const result = { direct: 0, proxy: 0, other: 0, bytes: 0, count: 0, logOnly: 0 }
   for (const flow of flows.value) {
     result[flow.via] += flow.bytes
     result.bytes += flow.bytes
     result.count += flow.count
+    result.logOnly += flow.logOnly ?? 0
   }
   return result
 })
+
+/** 区分完全没有采样、部分采样和已采样但字节为零的连接。 */
+function trafficLabel(flow: FlowTotal) {
+  if (flow.logOnly === flow.count) return t('流量未知', 'Traffic unknown')
+  return (flow.logOnly ? t('已采样 ', 'Sampled ') : '') + bytes(flow.bytes)
+}
+
 /** 按累计比例取整，避免独立四舍五入后总占比超过 100%。 */
 const segments = computed(() => {
   const { proxy, direct, other, bytes } = totals.value
@@ -374,19 +382,25 @@ onScopeDispose(() => { disposed = true; generation++; window.clearTimeout(timer)
               </g>
               <circle cx="4" cy="12" r="3.3" fill="var(--brand)" />
             </svg>
-            <b>{{ bytes(totals.bytes) }}</b>
+            <b>{{ totals.logOnly === totals.count ? '—' : bytes(totals.bytes) }}</b>
             <button class="quick-record" :disabled="pending" @click="toggleRecording">
               <i />{{ t('开始录制', 'Record') }}
             </button>
           </div>
-          <div class="bar" aria-hidden="true">
-            <i v-for="segment in branches" :key="segment.key" :data-via="segment.key" :style="{ flex: segment.n }"></i>
-          </div>
-          <div>
-            <span v-for="s in segments" :key="s.key" :title="bytes(s.n)"><i :data-via="s.key"></i>{{ s.title }}
-              <b>{{ s.label }}</b>
-            </span>
-          </div>
+          <template v-if="totals.logOnly < totals.count">
+            <div class="bar" aria-hidden="true">
+              <i v-for="segment in branches" :key="segment.key" :data-via="segment.key" :style="{ flex: segment.n }"></i>
+            </div>
+            <div>
+              <span v-for="s in segments" :key="s.key" :title="bytes(s.n)"><i :data-via="s.key"></i>{{ s.title }}
+                <b>{{ s.label }}</b>
+              </span>
+            </div>
+          </template>
+          <small v-if="totals.logOnly" class="mt-2">{{ t(
+            totals.logOnly + ' 条连接仅有日志记录，流量未知。',
+            'Traffic unknown for ' + totals.logOnly + (totals.logOnly === 1 ? ' connection' : ' connections') + ' found only in logs.',
+          ) }}</small>
         </section>
         <div class="section-title">
           <b>{{ details ? t('近 5 分钟 · 按目标与路径汇总', 'Last 5 min · By host and route') : t('流量去向', 'Traffic routes') }}</b>
@@ -408,7 +422,7 @@ onScopeDispose(() => { disposed = true; generation++; window.clearTimeout(timer)
             <button :aria-expanded="expanded === item.key" @click="expanded = expanded === item.key ? '' : item.key">
               <Globe />
               <span class="domain truncate" :title="item.host">{{ item.host || '—' }}
-                <small v-if="details">{{ count(item.count, '连接') }} · {{ bytes(item.bytes) }}</small>
+                <small v-if="details">{{ count(item.count, '连接') }} · {{ trafficLabel(item) }}</small>
               </span>
               <span class="exit" :class="{ local: item.via === 'direct' }" :title="item.exit">
                 <img v-if="item.node?.src" :src="item.node.src" alt="" /><ArrowUpRight v-else-if="item.via === 'direct'" />
@@ -420,7 +434,7 @@ onScopeDispose(() => { disposed = true; generation++; window.clearTimeout(timer)
               <dt>{{ t('目标', 'Target') }}</dt><dd>{{ item.host || '—' }}</dd>
               <dt>{{ t('命中规则', 'Matched rule') }}</dt><dd>{{ [item.rule, item.payload].filter(Boolean).join(', ') || '—' }}</dd>
               <dt>{{ t('分流路径', 'Route') }}</dt><dd>{{ [...item.chains].reverse().join(' → ') || '—' }}</dd>
-              <dt>{{ t('连接与流量', 'Connections') }}</dt><dd>{{ count(item.count, '连接') }} · {{ bytes(item.bytes) }}</dd>
+              <dt>{{ t('连接与流量', 'Connections') }}</dt><dd>{{ count(item.count, '连接') }} · {{ trafficLabel(item) }}</dd>
             </dl>
           </div>
         </template>

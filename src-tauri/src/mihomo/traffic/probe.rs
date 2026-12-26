@@ -1,21 +1,26 @@
 //! 探针只看当前转发实例。每个连接保留一份归属、出口和五分钟内非零增量，不写入磁盘。
-use super::{Bytes, Snapshot, applications, history};
+use super::{
+    Bytes, Snapshot, applications,
+    collection::{Changes, Collector, Event, Flow, SPAN},
+};
 use serde::Serialize;
 mod live;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-const SPAN: Duration = Duration::from_secs(300);
+#[cfg(test)]
+use std::time::Duration;
 pub(crate) type Shared = Arc<Mutex<Recent>>;
 
 /// 只按客户端识别的稳定应用标识分组，不能使用域名或展示名推断归属。
 #[derive(Default)]
 pub(crate) struct Recent {
-    rows: HashMap<String, Observation>,
-    /// 仅录制使用，日志补采不参与五分钟汇总、连接历史或流量计费。
+    /// 历史库和五分钟汇总共用已提交的连接和日志配对状态。
+    pub(super) collection: Collector,
+    /// 仅提供本次操作录制的增量游标和临时日志。
     live: live::Live,
     /// 每个实例独立递增，录制只需传递本次以来新识别的连接。
     revision: u64,
@@ -23,23 +28,6 @@ pub(crate) struct Recent {
     sampled: i64,
     /// 首帧和采样异常时保持未知，避免把失败当作没有流量。
     pub(super) available: bool,
-}
-
-/// 已结束的连接也保留到最后一次观测过期。进程路径仅供主窗口确认精确规则。
-struct Observation {
-    seen: Instant,
-    /// 按内核的建立时间区分新连接和旧长连接，不能用流量变化代替。
-    started: Option<i64>,
-    network: String,
-    /// 源端点仅用于在内存中关联快照和日志，不发送给窗口。
-    source: Option<std::net::SocketAddr>,
-    port: Option<u16>,
-    revision: u64,
-    app: applications::Owner,
-    process: String,
-    target: String,
-    flow: Flow,
-    amounts: VecDeque<(Instant, u64)>,
 }
 
 /// 只发送当前应用的连接信息。路径、请求内容及可用于关闭连接的内核 ID 不离开采样端。
@@ -53,31 +41,14 @@ pub(crate) struct Capture {
     interrupted: bool,
 }
 
-/// 使用连接标识的本地散列去重，归属补全或清空流量计数后不会重复追加。
-#[derive(Clone, Serialize)]
-struct Event {
-    key: String,
-    started: i64,
-    network: String,
-    port: Option<u16>,
-    #[serde(flatten)]
-    flow: Flow,
-}
-
-/// 同一域名可同时命中不同规则或经过不同策略组，完整路径参与合并。
-#[derive(Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Flow {
-    host: String,
-    chains: Vec<String>,
-    rule: String,
-    payload: String,
-}
-
 /// 流量合计与连接条数独立，零字节连接仍然可以展示路径。
 #[derive(Default, Serialize)]
 pub(crate) struct Total {
     count: usize,
     bytes: u64,
+    /// 只有日志的连接无法获知字节数，不能按实测零流量展示。
+    #[serde(rename = "logOnly")]
+    log_only: usize,
 }
 
 /// 列表不包含域名、程序路径、端点和内核凭据。
@@ -117,100 +88,33 @@ impl Report {
 }
 
 impl Recent {
-    /// 使用采样事务实际分配的字节数，长连接仅计算窗口内增量，空闲时也淘汰旧数据。
-    pub(super) fn record(
+    /// 历史和探针在同一采样成功后更新，录制只接收新增或更新过的快照。
+    pub(super) fn commit(
+        &mut self,
+        changes: Changes,
+        snapshot: &Snapshot,
+        amounts: &HashMap<String, Bytes>,
+        now: Instant,
+        clear: bool,
+    ) {
+        self.collection.publish(changes, now, &mut self.revision);
+        self.collection
+            .update(snapshot, amounts, now, clear, &mut self.revision);
+        self.available = true;
+        self.sampled = chrono::Utc::now().timestamp_millis();
+    }
+
+    /// 内存测试使用与后台相同的准备和提交顺序，跳过 SQLite。
+    #[cfg(test)]
+    fn record(
         &mut self,
         snapshot: &Snapshot,
         amounts: &HashMap<String, Bytes>,
         now: Instant,
         clear: bool,
     ) {
-        if clear {
-            self.rows.clear();
-        }
-        self.available = true;
-        self.sampled = chrono::Utc::now().timestamp_millis();
-        self.rows.retain(|_, row| {
-            while row
-                .amounts
-                .front()
-                .is_some_and(|(at, _)| now.duration_since(*at) >= SPAN)
-            {
-                row.amounts.pop_front();
-            }
-            now.duration_since(row.seen) < SPAN
-        });
-        for row in snapshot.connections.iter().flatten() {
-            let Some(amount) = amounts.get(&row.id) else {
-                continue;
-            };
-            let m = &row.metadata;
-            let item = self.rows.entry(row.id.clone()).or_insert_with(|| {
-                self.revision += 1;
-                let process = applications::file(&m.process, &m.process_path).to_owned();
-                let target = if m.process_path.is_empty() {
-                    process.clone()
-                } else {
-                    m.process_path.clone()
-                };
-                Observation {
-                    seen: now,
-                    started: chrono::DateTime::parse_from_rfc3339(&row.start)
-                        .ok()
-                        .map(|d| d.timestamp_millis()),
-                    revision: self.revision,
-                    network: m.network.to_ascii_uppercase(),
-                    source: m
-                        .source_ip
-                        .parse()
-                        .ok()
-                        .zip(applications::source_port(&m.source_port))
-                        .map(|(ip, port)| std::net::SocketAddr::new(ip, port)),
-                    port: m
-                        .destination_port
-                        .as_u64()
-                        .and_then(|n| n.try_into().ok())
-                        .or_else(|| m.destination_port.as_str()?.parse().ok()),
-                    app: row.owner.clone(),
-                    process,
-                    target,
-                    flow: Flow {
-                        host: [&m.host, &m.sniff_host, &m.destination_ip]
-                            .into_iter()
-                            .map(|s| history::safe(s))
-                            .find(|s| !s.is_empty())
-                            .unwrap_or_default()
-                            .into(),
-                        chains: row.chains.clone(),
-                        rule: row.rule.clone(),
-                        payload: history::safe(&row.rule_payload).into(),
-                    },
-                    amounts: VecDeque::new(),
-                }
-            });
-            if !row.owner.key.is_empty() && item.app != row.owner {
-                // 首帧可能尚未识别进程，按归属更新的顺序补发，不改变建立时间。
-                self.revision += 1;
-                item.revision = self.revision;
-                item.app.clone_from(&row.owner);
-            }
-            // 初次采样可能还没有进程证据，后续得到完整路径时优先使用精确匹配。
-            if item.process.is_empty()
-                || (!m.process_path.is_empty() && item.target == item.process)
-            {
-                item.process = applications::file(&m.process, &m.process_path).to_owned();
-                item.target.clone_from(if m.process_path.is_empty() {
-                    &item.process
-                } else {
-                    &m.process_path
-                });
-            }
-            if !clear && amount.total() > 0 && item.amounts.back().is_none_or(|(at, _)| *at != now)
-            {
-                item.amounts.push_back((now, amount.total()));
-            }
-            item.seen = now;
-        }
+        let changes = self.collection.prepare(snapshot, now);
+        self.commit(changes, snapshot, amounts, now, clear);
     }
 
     /// 只交付所选应用的增量。日志与快照分开推进，停止前两者都要越过截止时间。
@@ -229,7 +133,7 @@ impl Recent {
         }
         let mut events = Vec::new();
         if after < self.revision {
-            for (id, item) in &self.rows {
+            for (id, item) in &self.collection.rows {
                 if item.revision <= after || item.app.key != selected || item.seen.elapsed() >= SPAN
                 {
                     continue;
@@ -266,36 +170,51 @@ impl Recent {
             .then(|| self.report(selected, Instant::now()))
     }
 
-    /// 仅统计可确认应用的记录，读时再过滤一次，防止采样中断后展示过期流量。
+    /// 快照优先。日志仅补充未匹配的连接数和路径，不推断流量或可写入分流规则的进程路径。
     fn report(&self, selected: &str, now: Instant) -> Report {
         let mut apps = BTreeMap::new();
         let mut flows = BTreeMap::<&Flow, Total>::new();
         let mut processes = BTreeSet::new();
         let mut targets = BTreeSet::new();
-        for item in self.rows.values() {
-            let id = &item.app.key;
-            if id.is_empty()
-                || id == applications::CORE_DNS
-                || now.duration_since(item.seen) >= SPAN
-            {
+        let sampled = self
+            .collection
+            .rows
+            .values()
+            .filter(|item| now.duration_since(item.seen) < SPAN)
+            .map(|item| (&item.app, &item.process, &item.flow, Some(item)));
+        let brief = self
+            .collection
+            .brief
+            .iter()
+            .filter(|log| now.duration_since(log.seen) < SPAN)
+            .map(|item| (&item.app, &item.process, &item.event.flow, None));
+        for (owner, process, flow, sample) in sampled.chain(brief) {
+            let id = &owner.key;
+            if id.is_empty() || id == applications::CORE_DNS {
                 continue;
             }
             let app = apps.entry(id).or_insert_with(|| App {
                 id: id.clone(),
-                name: item.app.name.clone(),
-                process: item.process.clone(),
+                name: owner.name.clone(),
+                process: process.clone(),
                 count: 0,
             });
             app.count += 1;
             if selected != id {
                 continue;
             }
-            if !item.process.is_empty() {
-                processes.insert(item.process.clone());
+            if !process.is_empty() {
+                processes.insert(process.clone());
+            }
+            let total = flows.entry(flow).or_default();
+            total.count += 1;
+            let Some(item) = sample else {
+                total.log_only += 1;
+                continue;
+            };
+            if !item.target.is_empty() {
                 targets.insert(item.target.clone());
             }
-            let total = flows.entry(&item.flow).or_default();
-            total.count += 1;
             total.bytes += item
                 .amounts
                 .iter()

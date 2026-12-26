@@ -116,6 +116,8 @@ struct Journal {
     path: PathBuf,
     settings: PathBuf,
     writer: Mutex<Option<Connection>>,
+    /// 仅在本次会话内复用连接列表的统计和相邻页位置。
+    history_pages: history::Pages,
     failed: [AtomicBool; 2],
 }
 
@@ -126,6 +128,7 @@ impl Journal {
             path: local.join("logs.sqlite3"),
             settings,
             writer: Mutex::new(None),
+            history_pages: history::Pages::default(),
             failed: [AtomicBool::new(false), AtomicBool::new(false)],
         }
     }
@@ -477,7 +480,7 @@ impl Request {
             }
             Self::ConnectionHistory { filter } => {
                 let hours = crate::config::history_hours(&db.settings)?.0;
-                history::query(
+                db.history_pages.query(
                     db.path.parent().ok_or(STORAGE)?,
                     filter,
                     history::cutoff(now() / 1000, hours),

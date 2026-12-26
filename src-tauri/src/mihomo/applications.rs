@@ -94,8 +94,8 @@ fn runtime(key: &str) -> bool {
     )
 }
 
-/// 日志没有路径和父进程，只有独立应用的明确别名可直接判定。共享运行时不能猜测宿主。
-pub(super) fn log_owner(process: &str) -> Option<String> {
+/// 日志只有进程名，探针列表与录制共用其标识和展示名，不能猜测共享运行时的宿主。
+pub(super) fn log_owner(process: &str) -> Option<Owner> {
     let key = stem(process).to_lowercase();
     if key.is_empty() || runtime(&key) || process.contains(['/', '\\']) {
         return None;
@@ -103,8 +103,7 @@ pub(super) fn log_owner(process: &str) -> Option<String> {
     Some(
         brand(&key)
             .map(branded)
-            .unwrap_or_else(|| opaque("process", process, process))
-            .key,
+            .unwrap_or_else(|| opaque("process", process, process)),
     )
 }
 impl Probe<'_> {

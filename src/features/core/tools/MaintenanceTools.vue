@@ -90,12 +90,11 @@ function lookup() {
 }
 
 /** 更新与清理操作由用户主动发起，不在打开面板时自动运行。 */
-async function maintain(op: 'flushFakeip' | 'flushDns' | 'upgradeGeo' | 'configsGeo' | 'gc') {
+async function maintain(op: 'flushFakeip' | 'flushDns' | 'upgradeGeo' | 'gc') {
   const messages = {
     flushFakeip: t('Fake-IP 缓存已清除', 'Fake-IP cache cleared'),
     flushDns: t('DNS 缓存已清除', 'DNS cache cleared'),
     upgradeGeo: t('GEO 数据已更新', 'GEO data updated'),
-    configsGeo: t('GEO 数据已更新', 'GEO data updated'),
     gc: t('已完成垃圾回收', 'Garbage collection completed'),
   }
   if (
@@ -314,17 +313,14 @@ onMounted(() => {
         <p class="tool-note">
           {{
             t(
-              '使用当前内核配置的数据源更新地理与站点规则数据。两种方式执行同一更新，任选其一即可。',
-              'Refresh geographic and site data using the sources configured in the core. Both options perform the same update.',
+              '使用当前内核配置的数据源更新地理与站点规则数据。',
+              'Refresh geographic and site data using the sources configured in the core.',
             )
           }}
         </p>
         <div class="tool-row">
           <button class="tool-primary" :disabled="!!pending" @click="maintain('upgradeGeo')">
             <ArrowDownToLine :size="15" />{{ t('更新 GEO 数据', 'Update GEO data') }}
-          </button>
-          <button class="tool-button" :disabled="!!pending" @click="maintain('configsGeo')">
-            {{ t('通过配置接口更新', 'Update via configuration') }}
           </button>
         </div>
       </section>

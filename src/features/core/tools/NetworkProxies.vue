@@ -5,9 +5,12 @@ import { t } from '@/lib/i18n'
 import GroupIcon from '@/features/nodes/GroupIcon.vue'
 import { describeGroup } from '@/features/nodes/groupIcon'
 import { describeNode } from '@/features/nodes/regions'
+import { canPin, changeRuntimeProxy, type RuntimeTarget } from '@/features/nodes/runtimeProxy'
+import { useSubscriptionStore } from '@/features/subscriptions/store'
+import { useTraffic } from '@/features/traffic/store'
 import NetworkList from './NetworkList.vue'
 import { coreApi } from './api'
-import { useSubscriptionStore } from '@/features/subscriptions/store'
+import { canUpdateProvider, proxyProviderEntries } from './providers'
 
 /** 代理和策略组共享响应结构。成员列表为原始名称，包含对其他组的引用。 */
 interface ProxyInfo {
@@ -26,14 +29,19 @@ interface Entry extends ProxyInfo {
   proxies?: ProxyInfo[]
 }
 const props = defineProps<{
-  mode: string
+  mode: RuntimeTarget['mode'] | 'proxyProviders'
+  initialName?: string
   busy: boolean
   execute: (task: () => Promise<string | void>) => Promise<void>
 }>()
 const store = useSubscriptionStore()
+const traffic = useTraffic()
+// 节点详情始终绑定打开时的实例，避免重连后对同名策略组执行旧操作。
+const instance = store.runtime?.instance
 const isProvider = props.mode === 'proxyProviders'
 const entries = shallowRef<Entry[]>([])
 const opened = shallowRef<Entry>()
+let initialName = props.initialName
 const details = shallowRef<ProxyInfo>()
 const results = reactive(new Map<string, number>())
 const confirmGroupTest = ref(false)
@@ -48,25 +56,25 @@ onScopeDispose(() => {
 const members = computed<ProxyInfo[]>(
   () => opened.value?.proxies ?? opened.value?.all?.map((name) => ({ name })) ?? [],
 )
-const automatic = computed(() =>
-  ['urltest', 'fallback'].includes(opened.value?.type?.toLowerCase() ?? ''),
-)
+const automatic = computed(() => canPin(opened.value?.type))
 const selector = computed(() => opened.value?.type?.toLowerCase() === 'selector')
 
 /** 仅当前层使用的字典需要展开，不递归构造整个代理图。 */
 async function refresh() {
   if (disposed) return
-  if (opened.value) {
-    opened.value = await fetchEntry(opened.value.name)
+  const name = opened.value?.name ?? initialName
+  if (name) {
+    opened.value = await fetchEntry(name)
+    initialName = undefined
     details.value = undefined
   } else if (isProvider) {
-    const data = await coreApi<{ providers: Record<string, Entry> }>('proxyProviders')
-    entries.value = Object.entries(data.providers ?? {}).map(([name, info]) => ({ ...info, name }))
+    const data = await coreApi<{ providers: Record<string, Entry> }>('proxyProviders', { instance })
+    entries.value = proxyProviderEntries(data.providers ?? {})
   } else if (props.mode === 'groups') {
-    const data = await coreApi<{ proxies: ProxyInfo[] }>('groups')
+    const data = await coreApi<{ proxies: ProxyInfo[] }>('groups', { instance })
     entries.value = data.proxies ?? []
   } else {
-    const data = await coreApi<{ proxies: Record<string, ProxyInfo> }>('proxies')
+    const data = await coreApi<{ proxies: Record<string, ProxyInfo> }>('proxies', { instance })
     entries.value = Object.entries(data.proxies ?? {}).map(([name, info]) => ({ ...info, name }))
   }
   confirmGroupTest.value = false
@@ -76,8 +84,8 @@ defineExpose({ refresh })
 /** 三类资源的同名项不能混用详情接口。 */
 async function fetchEntry(name: string) {
   const item = isProvider
-    ? await coreApi<Entry>('proxyProvider', { provider: name })
-    : await coreApi<Entry>(props.mode === 'groups' ? 'group' : 'proxy', { name })
+    ? await coreApi<Entry>('proxyProvider', { provider: name, instance })
+    : await coreApi<Entry>(props.mode === 'groups' ? 'group' : 'proxy', { name, instance })
   return { ...item, name }
 }
 
@@ -98,28 +106,27 @@ function inspect(name: string) {
     if (details.value?.name === name) details.value = undefined
     else
       details.value = isProvider
-        ? await coreApi<ProxyInfo>('providerProxy', { provider: opened.value!.name, name })
-        : await coreApi<ProxyInfo>('proxy', { name })
+        ? await coreApi<ProxyInfo>('providerProxy', { provider: opened.value!.name, name, instance })
+        : await coreApi<ProxyInfo>('proxy', { name, instance })
   })
 }
 
 /** 内核运行时选点与取消固定均不写回订阅。 */
 function select(choice?: string) {
+  if (!instance) return
   const name = opened.value!.name
   void props.execute(async () => {
-    if (choice === undefined) await coreApi('unfixProxy', { name })
-    else await coreApi('selectProxy', { name, choice })
+    const message = await changeRuntimeProxy(instance, name, automatic.value, choice)
     await refresh()
-    return choice === undefined
-      ? t('已取消固定', 'Selection unpinned.')
-      : t('已切换代理', 'Proxy selected.')
+    return message
   })
 }
 
 /** 健康检查沿用集合声明的配置，单节点测试才提交自定义参数。 */
 function update(provider: string, health: boolean) {
   void props.execute(async () => {
-    await coreApi(health ? 'healthProvider' : 'updateProxyProvider', { provider })
+    await coreApi(health ? 'healthProvider' : 'updateProxyProvider', { provider, instance })
+    if (disposed || store.runtime?.instance !== instance) return
     // 代理集合更新可能改变节点清单，立即刷新，避免多个页面暂时显示不同数量。
     await store.refreshNodes()
     results.clear()
@@ -163,22 +170,33 @@ function parameters(group: boolean) {
   return { url: address, timeout: timeout.value, ...(status ? { expected: status } : {}) }
 }
 
-/** 原始组名和成员名由原生层编码。整组测速会清除自动组的固定选择。 */
-function test(name: string, group = false) {
+/** 只有点击「继续测速」才传入已确认的固定项，重复点击整组测速不能跳过确认。 */
+function test(name: string, group = false, confirmed?: string) {
   void props.execute(async () => {
     const args = { name, ...parameters(group) }
     if (group) {
-      const values = await coreApi<Record<string, number>>('groupDelay', args)
+      // 确认期间可能已切换固定项。只对用户刚确认的成员执行会取消固定的内核测速。
+      if (automatic.value) {
+        const latest = await fetchEntry(name)
+        if (disposed) return
+        opened.value = latest
+        if (latest.fixed && latest.fixed !== confirmed) {
+          confirmGroupTest.value = true
+          return
+        }
+      }
+      confirmGroupTest.value = false
+      const values = await coreApi<Record<string, number>>('groupDelay', { ...args, instance })
+      if (disposed) return
       results.clear()
       for (const [member, delay] of Object.entries(values)) results.set(member, delay)
-      confirmGroupTest.value = false
-      await refresh()
+      await Promise.all([refresh(), traffic.poll(true)])
       return t('组内测速完成', 'Group test complete.')
     }
     results.delete(name)
     const result = isProvider
-      ? await coreApi<{ delay: number }>('providerDelay', { ...args, provider: opened.value!.name })
-      : await coreApi<{ delay: number }>('proxyDelay', args)
+      ? await coreApi<{ delay: number }>('providerDelay', { ...args, provider: opened.value!.name, instance })
+      : await coreApi<{ delay: number }>('proxyDelay', { ...args, instance })
     results.set(name, result.delay)
     return name + ' · ' + delayText({ name })
   })
@@ -214,8 +232,11 @@ function search(item: Entry) {
 </script>
 
 <template>
-  <details class="settings">
-    <summary>{{ t('测速参数', 'Latency test settings') }} · {{ timeout }} ms</summary>
+  <details v-if="!isProvider || opened" class="settings">
+    <summary>
+      {{ isProvider ? t('单节点测速参数', 'Single-proxy test settings') : t('测速参数', 'Latency test settings') }}
+      · {{ timeout }} ms
+    </summary>
     <div class="tool-row">
       <label class="tool-grow">{{ t('测试地址', 'Test URL') }}<input v-model="url" type="url" /></label>
       <label
@@ -239,7 +260,9 @@ function search(item: Entry) {
         ? t('搜索代理集合', 'Search proxy providers')
         : t('搜索名称或类型', 'Search names or types')
     "
-    :empty="busy ? t('加载中…', 'Loading…') : t('内核中暂无数据', 'No data from the core.')"
+    :empty="busy ? t('加载中…', 'Loading…') : isProvider
+      ? t('当前订阅没有独立的代理集合。', 'This subscription has no separate proxy providers.')
+      : t('内核中暂无数据', 'No data from the core.')"
     v-slot="{ rows }"
   >
     <div v-for="item in rows" :key="item.name" class="net-line">
@@ -263,7 +286,12 @@ function search(item: Entry) {
         <button class="net-link" :disabled="busy" @click="update(item.name, true)">
           <Activity :size="14" />{{ t('健康检查', 'Health check') }}
         </button>
-        <button class="net-link" :disabled="busy" @click="update(item.name, false)">
+        <button
+          v-if="canUpdateProvider(item.vehicleType)"
+          class="net-link"
+          :disabled="busy"
+          @click="update(item.name, false)"
+        >
           <Download :size="14" />{{ t('更新', 'Update') }}
         </button>
       </template>
@@ -289,7 +317,12 @@ function search(item: Entry) {
           <button class="tool-button" :disabled="busy" @click="update(opened.name, true)">
             {{ t('健康检查', 'Health check') }}
           </button>
-          <button class="tool-primary" :disabled="busy" @click="update(opened.name, false)">
+          <button
+            v-if="canUpdateProvider(opened.vehicleType)"
+            class="tool-primary"
+            :disabled="busy"
+            @click="update(opened.name, false)"
+          >
             {{ t('更新', 'Update') }}
           </button>
         </template>
@@ -306,7 +339,7 @@ function search(item: Entry) {
             v-if="opened.all"
             class="tool-primary"
             :disabled="busy"
-            @click="automatic && opened.fixed ? (confirmGroupTest = true) : test(opened.name, true)"
+            @click="test(opened.name, true)"
           >
             <Zap :size="14" fill="currentColor" fill-opacity="0.23" />{{ t('整组测速', 'Test group') }}
           </button>
@@ -321,14 +354,14 @@ function search(item: Entry) {
         </button>
       </div>
       <div v-if="confirmGroupTest" class="tool-row" role="alert">
-        <span class="tool-note tool-grow">{{
+        <span class="tool-note tool-grow">{{ opened.fixed }} · {{
           t(
             '整组测速会取消当前固定选择，是否继续？',
             'Testing the group will unpin the current selection. Continue?',
           )
         }}</span>
-        <button class="tool-button" @click="confirmGroupTest = false">{{ t('取消', 'Cancel') }}</button>
-        <button class="tool-primary" :disabled="busy" @click="test(opened.name, true)">
+        <button class="tool-button" :disabled="busy" @click="confirmGroupTest = false">{{ t('取消', 'Cancel') }}</button>
+        <button class="tool-primary" :disabled="busy" @click="test(opened.name, true, opened.fixed)">
           {{ t('继续测速', 'Continue') }}
         </button>
       </div>
@@ -358,7 +391,7 @@ function search(item: Entry) {
             {{ describeNode(member.name).label }}
           </button>
           <span v-if="opened.fixed === member.name" class="tool-ok">{{ t('已固定', 'Pinned') }}</span>
-          <span v-else-if="opened.now === member.name" class="tool-ok">{{ t('当前', 'Current') }}</span>
+          <span v-if="opened.now === member.name" class="tool-ok">{{ t('当前', 'Current') }}</span>
           <span class="net-meta">{{ delayText(member) }}</span>
           <button
             v-if="(automatic || selector) && (automatic ? opened.fixed : opened.now) !== member.name"
@@ -366,7 +399,7 @@ function search(item: Entry) {
             :disabled="busy"
             @click="select(member.name)"
           >
-            {{ automatic ? t('固定', 'Pin') : t('选择', 'Select') }}
+            {{ automatic ? t('固定', 'Pin') : t('临时切换', 'Switch temporarily') }}
           </button>
           <button class="net-link" :disabled="busy" @click="test(member.name)">
             <Zap :size="14" fill="currentColor" fill-opacity="0.23" />{{ t('测速', 'Test') }}

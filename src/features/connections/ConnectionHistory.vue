@@ -15,7 +15,7 @@ import {
   Waypoints,
   X,
 } from '@lucide/vue'
-import { defaultPageSize } from '@/types/globalConfig'
+import { defaultPageSize, preferenceDefaults } from '@/types/globalConfig'
 import { t } from '@/lib/i18n'
 import { client } from '@/services/client'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
@@ -38,6 +38,8 @@ import type { Direction } from './flow'
 interface RecordItem extends Connection {
   product: string
   count: number
+  /** 只有日志的连接数。整组均未采样时不显示为实测零字节。 */
+  logOnly: number
   started?: number
   seen?: number
 }
@@ -68,7 +70,7 @@ const store = useSubscriptionStore()
 const { config } = store
 const retention = computed(() => config.get('connectionRetentionDays'))
 /** 历史页默认只看最近七天。用户改过起止日期后，刷新不再把窗口推到当天。 */
-const defaultRangeDays = 7
+const defaultRangeDays = preferenceDefaults.connectionRetentionDays
 const clock = ref(Date.now())
 const from = ref('')
 const until = ref('')
@@ -146,10 +148,11 @@ let snapshot: number | undefined
 let version = 0
 let timer: number | undefined
 
-/** 不计算伪实时速率。流向图复用现有布局，宽度单位改为累计字节。 */
+/** 未知流量不参与流向图的权重，混合分组仅累计实测字节。 */
 function project(records: RecordItem[]) {
   return records.map((value, index) => {
     const { metadata: m, started, seen, product } = value
+    const unsampled = value.logOnly === value.count
     const item: Connection = {
       ...value,
       id: value.id ?? String(index),
@@ -164,8 +167,8 @@ function project(records: RecordItem[]) {
       connections: value.count,
       protocol: m.network ?? '',
       route: classify(item),
-      down: value.download,
-      up: value.upload,
+      down: unsampled ? undefined : value.download,
+      up: unsampled ? undefined : value.upload,
     } satisfies Row & { seen: number }
   })
 }
@@ -315,7 +318,9 @@ async function load(next = 1, delayed = false) {
   error.value = ''
   expanded.value = ''
   const filter = currentFilter(next)
-  data.value = undefined
+  // 同一快照翻页时保留表格和汇总，等新页返回后一起替换，避免短暂闪出空白页。
+  const paging = !filter.flow && !filter.replay && filter.snapshot != null && next !== page.value
+  if (!paging) data.value = undefined
   segments.clear()
   async function fetchHistory() {
     try {
@@ -343,6 +348,7 @@ async function load(next = 1, delayed = false) {
       data.value = result
       snapshot = result.snapshot
       if (!filter.flow) page.value = result.page ?? 1
+      if (paging && list.value) list.value.scrollTop = 0
       if (list.value) list.value.scrollTop = 0
     } catch (e) {
       if (token === version)
@@ -489,7 +495,7 @@ onScopeDispose(() => {
           )
         }}
       </div>
-      <div v-if="loading || error || !(replay ? activeRows.length : rows.length)" class="vacant" role="status">
+      <div v-if="(loading && !data) || error || !(replay ? activeRows.length : rows.length)" class="vacant" role="status">
         <LoaderCircle v-if="loading || waiting" class="spinning" :size="25" /><History v-else :size="25" />
         <h2>
           {{
@@ -516,8 +522,8 @@ onScopeDispose(() => {
         <p v-else-if="!loading && !replay">
           {{
             t(
-              '代理运行时自动记录本机采样到的连接。升级前的统计无法还原为连接明细。',
-              'Records sampled connections while the proxy runs. Earlier traffic totals cannot be converted into connection history.',
+              '代理运行时自动记录采样到的连接，并从内核日志补充短连接。历史流量总数无法还原为连接明细。',
+              'Connection samples and core logs capture activity while the proxy runs. Earlier traffic totals cannot be converted into connection history.',
             )
           }}
         </p>
@@ -601,8 +607,8 @@ onScopeDispose(() => {
                     [row.item.rule, row.item.rulePayload].filter(Boolean).join(' · ') || '—'
                   }}</small>
                 </td>
-                <td class="numeric">{{ bytes(row.item.download) }}</td>
-                <td class="numeric">{{ bytes(row.item.upload) }}</td>
+                <td class="numeric">{{ row.down == null ? t('未知', 'Unknown') : bytes(row.down) }}</td>
+                <td class="numeric">{{ row.up == null ? t('未知', 'Unknown') : bytes(row.up) }}</td>
                 <td>
                   <b>{{ eventTime(row.seen).slice(11) }}</b><small>{{
                     eventTime(row.seen).slice(0, 10)
@@ -621,7 +627,7 @@ onScopeDispose(() => {
                 <td class="detail" colspan="6">
                   <RuleExplanation :item="row.item" history />
                   <dl>
-                    <div v-for="[label, text] in details(row)" :key="label">
+                    <div v-for="[label, text] in details(row, row.down == null)" :key="label">
                       <dt>{{ label }}</dt>
                       <dd>{{ text }}</dd>
                     </div>
@@ -631,7 +637,7 @@ onScopeDispose(() => {
                     </div>
                     <div>
                       <dt>{{ t('已观测时长', 'Observed duration') }}</dt>
-                      <dd>{{ duration(row.started, row.seen) }}</dd>
+                      <dd>{{ row.down == null ? t('仅有日志记录，时长未知', 'Log only, duration unknown') : duration(row.started, row.seen) }}</dd>
                     </div>
                   </dl>
                 </td>
@@ -644,7 +650,7 @@ onScopeDispose(() => {
             >{{ start + 1 }}–{{ start + rows.length }} / {{ data?.total }}</span
           >
           <span class="tool-grow" />
-          <ListPager v-if="pages > 1" :page="page" :last="pages" @update:page="load" />
+          <ListPager v-if="pages > 1" :page="page" :last="pages" :disabled="loading" @update:page="load" />
         </footer>
       </template>
       <ReplayPlayer v-if="replay && track" v-model="position" v-model:speed="speed"
@@ -652,4 +658,3 @@ onScopeDispose(() => {
     </section>
   </div>
 </template>
-<style scoped src="./connections.css"></style>

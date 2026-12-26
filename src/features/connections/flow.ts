@@ -1,7 +1,7 @@
 import type { Row } from './snapshot'
 
 /** 按应用、实际出口和目标聚合，不将策略组当成额外的物理跳点。 */
-export type Column = 'app' | 'exit' | 'host'
+type Column = 'app' | 'exit' | 'host'
 export type Direction = 'both' | 'down' | 'up'
 /** 时光机只按连接数分配流带，独立于实时和历史的方向选择。 */
 type Weight = Direction | 'connections'

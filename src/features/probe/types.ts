@@ -6,10 +6,18 @@ export interface Application {
   count: number
 }
 
+/** 日志补采只确认连接和出口，字节数仅来自实际采样。 */
+export interface FlowTotal {
+  count: number
+  bytes: number
+  /** 其中未能采到字节数的连接数。 */
+  logOnly: number
+}
+
 /** 相同目标的不同路由必须分别展示，链首是实际出口。 */
-export type Flow = [
+type Flow = [
   { host: string; chains: string[]; rule: string; payload: string },
-  { count: number; bytes: number },
+  FlowTotal,
 ]
 
 /** 只有选中应用才提交对应的流向明细，内核未运行时没有实例标识。 */

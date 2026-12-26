@@ -1,11 +1,53 @@
 //! 使用真实日志格式和内核快照结构，验证两条采集路径在不同到达顺序下的结果。
+use super::super::super::collection::parse;
+use super::super::SPAN;
 use super::*;
 use crate::mihomo::traffic::{Baseline, Connection, Snapshot};
 use serde_json::json;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 const APP: &str = "brand:chrome";
 const LINE: &str = "[TCP] 127.0.0.1:57103(chrome.exe) --> login.bee.test:443 match DomainSuffix(bee.test) using Group A[Node B]";
+
+/// 微信短连接在两次采样之间结束，未开录制也应在五分钟内看到日志确认的直连。
+#[test]
+fn recent_includes_brief_wechat_routes_without_recording() {
+    let mut recent = Recent::default();
+    let line = "[TCP] 127.0.0.1:54321(Weixin.exe) --> 192.0.2.34:443 match ProcessName(Weixin.exe) using DIRECT";
+    recent.record(&Snapshot::default(), &HashMap::new(), Instant::now(), false);
+    recent.observe_logs(1000, logs(&[(990, line)]));
+    flush(&mut recent);
+    let report = recent.read("brand:wechat").unwrap();
+    assert_eq!(report.flows.len(), 1);
+    let (flow, total) = &report.flows[0];
+    assert_eq!(flow.host, "192.0.2.34");
+    assert_eq!(flow.chains, ["DIRECT"]);
+    assert_eq!(flow.rule, "ProcessName");
+    assert_eq!((total.count, total.bytes, total.log_only), (1, 0, 1));
+    assert_eq!(report.apps[0].count, 1);
+    assert!(report.processes.contains("Weixin.exe"));
+    assert!(report.targets.is_empty());
+    assert!(recent.read(APP).unwrap().flows.is_empty());
+    assert!(!serde_json::to_string(&report).unwrap().contains("54321"));
+    let at = recent.collection.brief[0].seen;
+    assert_eq!(
+        recent
+            .report("brand:wechat", at + SPAN - Duration::from_millis(1))
+            .flows
+            .len(),
+        1
+    );
+    assert!(recent.report("brand:wechat", at + SPAN).flows.is_empty());
+    recent.record(&Snapshot::default(), &HashMap::new(), Instant::now(), true);
+    // 清除流量只重置字节，不删除连接。
+    assert_eq!(recent.read("brand:wechat").unwrap().flows.len(), 1);
+}
+
+/// 模拟下一次空快照提交。历史和五分钟汇总在同一轮完成后才会看到补采结果。
+fn flush(recent: &mut Recent) {
+    recent.record(&Snapshot::default(), &HashMap::new(), Instant::now(), false);
+}
 
 /// 按日志管道格式构造已脱敏批次，覆盖微秒到毫秒的换算。
 fn logs(rows: &[(i64, &str)]) -> Option<Arc<Batch>> {
@@ -47,6 +89,46 @@ fn snapshot(recent: &mut Recent) {
     recent.record(&snap, &batch.amounts, Instant::now(), false);
 }
 
+/// 同一目标同时有快照和仅日志可见的连接时，流量只计已采样字节，重读不能重复累计。
+#[test]
+fn mixed_sources_count_only_sampled_bytes() {
+    let mut recent = Recent::default();
+    snapshot(&mut recent);
+    let item = recent.collection.rows.get_mut("private-id").unwrap();
+    item.flow.chains.remove(1);
+    item.flow.rule = "DomainSuffix".into();
+    item.flow.payload = "bee.test".into();
+    item.amounts.push_back((item.seen, 1024));
+    recent.observe_logs(
+        140,
+        logs(&[
+            (111, LINE),
+            (113, &LINE.replace("57103", "57104")),
+            (
+                115,
+                &LINE
+                    .replace("chrome.exe", "msedge.exe")
+                    .replace("57103", "57105"),
+            ),
+        ]),
+    );
+    flush(&mut recent);
+    for _ in 0..2 {
+        let report = recent.read(APP).unwrap();
+        assert_eq!(report.flows.len(), 1);
+        let (_, total) = &report.flows[0];
+        assert_eq!((total.count, total.log_only, total.bytes), (2, 1, 1024));
+        assert_eq!(
+            report.routing_summary(),
+            json!({"count":2,"exits":["Node B"]})
+        );
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["flows"][0][1]["logOnly"],
+            1
+        );
+    }
+}
+
 /// 启动前的日志、其他进程和截止后的记录不能混入，采集暂停时不推进到停止时刻。
 #[test]
 fn bounds_and_last_batch() {
@@ -70,7 +152,9 @@ fn bounds_and_last_batch() {
     assert_eq!(first.events.len(), 1);
     assert_eq!(first.events[0].started, 100);
     assert_eq!(first.sampled, 120);
-    assert!(recent.read(APP).unwrap().flows.is_empty());
+    flush(&mut recent);
+    // 五分钟视图独立于录制起点，包含开始前已确认的同应用连接。
+    assert_eq!(recent.read(APP).unwrap().flows[0].1.count, 3);
     let last = LINE.replace("57103", "57104");
     recent.observe_logs(220, logs(&[(200, &last), (201, LINE)]));
     let end = recent.capture(APP, 100, 200, first.cursor).unwrap();
@@ -110,6 +194,13 @@ fn snapshot_after_log() {
     let text = serde_json::to_string(&first).unwrap();
     assert!(!text.contains("57103") && !text.contains("chrome.exe"));
     snapshot(&mut recent);
+    let report = recent.read(APP).unwrap();
+    assert_eq!(report.flows.len(), 1);
+    assert_eq!(
+        (report.flows[0].1.count, report.flows[0].1.log_only),
+        (1, 0)
+    );
+    assert_eq!(report.flows[0].0.chains, ["Node B", "Nested", "Group A"]);
     let replaced = recent.capture(APP, 100, 200, first.cursor).unwrap();
     assert_eq!(replaced.removed, [first.events[0].key.clone()]);
     assert_eq!(replaced.events.len(), 1);
@@ -140,7 +231,18 @@ fn independent_sockets_and_port_reuse() {
             (2500, LINE),
         ]),
     );
+    flush(&mut recent);
     let next = recent.capture(APP, 100, 3000, first.cursor).unwrap();
+    let report = recent.read(APP).unwrap();
+    assert_eq!(report.apps[0].count, 3);
+    assert_eq!(
+        report
+            .flows
+            .iter()
+            .map(|(_, total)| total.log_only)
+            .sum::<usize>(),
+        2
+    );
     assert_eq!(
         next.events.iter().map(|e| e.started).collect::<Vec<_>>(),
         [112, 2500]
@@ -154,20 +256,49 @@ fn independent_sockets_and_port_reuse() {
     );
 }
 
-/// 不解析无进程、共享运行时、错误行或其他应用，路径参数不传入界面。
+/// 录制已确认撤回第一条日志后，原快照不能再次吞掉复用相同端点的新连接。
+#[test]
+fn recording_reuses_the_collectors_pair_after_ack() {
+    let mut recent = Recent::default();
+    recent.begin_capture(APP, 100);
+    snapshot(&mut recent);
+    recent.observe_logs(120, logs(&[(111, LINE)]));
+    flush(&mut recent);
+    let first = recent.capture(APP, 100, 300, 0).unwrap();
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.removed.len(), 1);
+    let ack = recent.capture(APP, 100, 300, first.cursor).unwrap();
+    assert!(ack.removed.is_empty());
+
+    // 第一条重送、第二条在批内重复，源地址、端口、进程和目标均未改变。
+    recent.observe_logs(180, logs(&[(111, LINE), (155, LINE), (155, LINE)]));
+    flush(&mut recent);
+    let next = recent.capture(APP, 100, 300, ack.cursor).unwrap();
+    assert_eq!(next.events.len(), 1);
+    assert_eq!(next.events[0].started, 155);
+    assert!(next.removed.is_empty());
+    assert_eq!(recent.read(APP).unwrap().apps[0].count, 2);
+}
+
+/// 不解析无进程、共享运行时或错误行，应用归属单独过滤，路径参数不传入界面。
 #[test]
 fn process_and_route_safety() {
     for line in [
         LINE.replace("(chrome.exe)", ""),
-        LINE.replace("chrome.exe", "msedge.exe"),
         LINE.replace("chrome.exe", "node.exe"),
         LINE.replace("TCP", "DEBUG"),
         LINE.replace("login.bee.test", "secret/path"),
         LINE.replace("match", "failed"),
     ] {
-        assert!(parse(&line, 1, APP).is_none());
+        assert!(parse(&line, 1, Instant::now()).is_none());
     }
-    let (_,udp)=parse("[UDP] [::1]:57000(google-chrome) --> [2001:db8::1]:53 match ProcessPath(/private/bin) using DIRECT",10,APP).unwrap();
+    let other = parse(&LINE.replace("chrome.exe", "msedge.exe"), 1, Instant::now()).unwrap();
+    assert_ne!(other.app.key, APP);
+    let udp = parse(
+        "[UDP] [::1]:57000(google-chrome) --> [2001:db8::1]:53 match ProcessPath(/private/bin) using DIRECT",
+        10,
+        Instant::now(),
+    ).unwrap().event;
     assert_eq!(udp.flow.host, "2001:db8::1");
     assert_eq!(udp.flow.chains, ["DIRECT"]);
     assert_eq!(udp.flow.rule, "ProcessPath");

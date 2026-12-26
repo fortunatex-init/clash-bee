@@ -68,7 +68,8 @@ export interface NodeNote {
 export type UpdateRoute = 'direct' | 'bee'
 export type FieldId = 'mode' | 'port' | 'tun' | 'mtu' | 'ipv6' | 'stack'
 export type SettingValue = string | number | boolean
-export type Settings = Record<FieldId, SettingValue | null>
+/** 订阅基础字段快照，未指定的值与显式关闭或零值分开。 */
+type Settings = Record<FieldId, SettingValue | null>
 
 /** 订阅用量单位为字节，到期时间及更新时间均使用 Unix 秒。 */
 export interface Subscription {

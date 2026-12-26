@@ -3,13 +3,34 @@ use super::*;
 
 const INVALID: &str = "内核接口参数无效";
 
-/// 断开只允许作用于用户看到的会话。只读查询兼容未提供实例标识的调用。
+/// 断开连接必须指定会话。运行详情传入实例标识时，避免在新会话操作同名集合或旧规则索引。
 fn verify_instance(call: &api::Call, identity: uuid::Uuid) -> Result<()> {
     let supplied = call.args.get("instance");
     if (matches!(call.op.as_str(), "closeConnection" | "closeConnections")
         || (matches!(
             call.op.as_str(),
-            "connections" | "proxy" | "dns" | "configs" | "version"
+            "connections"
+                | "proxy"
+                | "proxies"
+                | "group"
+                | "groups"
+                | "selectProxy"
+                | "unfixProxy"
+                | "proxyDelay"
+                | "groupDelay"
+                | "proxyProviders"
+                | "proxyProvider"
+                | "providerProxy"
+                | "providerDelay"
+                | "healthProvider"
+                | "updateProxyProvider"
+                | "rules"
+                | "disableRules"
+                | "ruleProviders"
+                | "updateRuleProvider"
+                | "dns"
+                | "configs"
+                | "version"
         ) && supplied.is_some()))
         && supplied.and_then(Value::as_str) != Some(identity.to_string().as_str())
     {
@@ -26,6 +47,7 @@ pub(crate) fn request(call: api::Call) -> Result<Value> {
 /// 选点前只取连接 ID，跳过应用识别和规则标注。
 fn query(call: api::Call, annotate: bool) -> Result<Value> {
     let config = call.op == "configs";
+    let rules = call.op == "rules";
     // 归属解析只在交互用户的客户端运行，服务端不访问应用文件。
     let connections = annotate && call.op == "connections" && call.args.get("instance").is_some();
     let (identity, debug, hits, run) = {
@@ -59,6 +81,10 @@ fn query(call: api::Call, annotate: bool) -> Result<Value> {
     }
     if config && result.is_object() {
         result["beeDebug"] = json!(debug);
+    }
+    // 仅回传同一实例的顺序摘要，页面核对后才能将内核索引绑定到编辑行。
+    if rules && result.is_object() {
+        result["ruleOrder"] = json!(hits.order);
     }
     if connections {
         crate::mihomo::applications::attach(&mut result);
@@ -295,13 +321,30 @@ mod tests {
         assert_eq!(ids, ["a", "b", "c"]);
     }
 
-    /// 防止旧实例的确认窗口断开新实例中的连接。
+    /// 旧实例的运行详情和断开确认不能影响新实例，保留未指定实例的内部查询。
     #[test]
     fn require_identity_before_disconnect() {
         let id = uuid::Uuid::new_v4();
         for op in [
             "connections",
             "proxy",
+            "proxies",
+            "group",
+            "groups",
+            "selectProxy",
+            "unfixProxy",
+            "proxyDelay",
+            "groupDelay",
+            "proxyProviders",
+            "proxyProvider",
+            "providerProxy",
+            "providerDelay",
+            "healthProvider",
+            "updateProxyProvider",
+            "rules",
+            "disableRules",
+            "ruleProviders",
+            "updateRuleProvider",
             "closeConnection",
             "closeConnections",
         ] {
@@ -311,7 +354,7 @@ mod tests {
             };
             assert_eq!(
                 verify_instance(&call, id).is_ok(),
-                matches!(op, "connections" | "proxy")
+                !matches!(op, "closeConnection" | "closeConnections")
             );
             call.args["instance"] = json!(id);
             assert!(verify_instance(&call, id).is_ok());

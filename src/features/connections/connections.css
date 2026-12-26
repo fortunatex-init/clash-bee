@@ -1,122 +1,96 @@
-.source-switch,
-.view-switch {
-  background: color-mix(in srgb, var(--line) 75%, var(--back));
-}
-.source-switch button,
-.view-switch button {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  height: 29px;
-  padding: 0 13px;
-  gap: 6px;
-  white-space: nowrap;
-}
-@media (max-width: 700px) {
-  .source-switch button,
-  .view-switch button {
-    padding: 0 8px;
-  }
-  .view-switch span {
-    display: none;
-  }
-}
-.history .summary span {
+/* 实时与历史共用同一份样式，以连接页根类限定范围，避免两次编译整份 scoped 样式。 */
+.connections.history .summary span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.routing-host {
-  position: relative;
-  min-width: 0;
-  font-size: 13px;
-}
-.history .history-action {
+.connections.history .history-action {
   width: 52px;
 }
-.history .time-col {
+.connections.history .time-col {
   width: 120px;
 }
-.history td:first-child:not(.detail),
-.history th:first-child {
+.connections.history td:first-child:not(.detail),
+.connections.history th:first-child {
   padding-left: 18px;
   text-align: left;
 }
-.history td:last-child:not(.detail),
-.history th:last-child {
+.connections.history td:last-child:not(.detail),
+.connections.history th:last-child {
   padding-right: 14px;
 }
-.history .toolbar select {
+.connections.history .toolbar select {
   max-width: 165px;
 }
-.history .toolbar .range {
+.connections.history .toolbar .range {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
-.history .toolbar .range span {
+.connections.history .toolbar .range span {
   color: var(--quiet);
 }
-.history .toolbar .range input {
+.connections.history .toolbar .range input {
   width: 142px;
   max-width: 100%;
 }
-.history .summary article {
+.connections.history .summary article {
   min-width: 0;
 }
-.history .machine {
+.connections.history .machine {
   color: var(--brand);
   padding-inline: 9px;
 }
-.machine[aria-pressed='true'] {
+.connections .machine[aria-pressed='true'] {
   border-color: color-mix(in srgb, var(--brand) 42%, var(--line));
 }
-.replay .summary {
+.connections.replay .summary {
   padding-block: 13px;
 }
-.replay .summary article:nth-child(3) svg,
-.replay .direct {
+.connections.replay .summary article:nth-child(3) svg,
+.connections.replay .direct {
   color: var(--positive);
 }
-.replay .proxy {
+.connections.replay .proxy {
   color: var(--brand);
 }
-.replay .toolbar {
+.connections.replay .toolbar {
   padding-block: 12px;
 }
-.replay .vacant {
+.connections.replay .vacant {
   min-height: 0;
   overflow: auto;
 }
-.replay .replay-table tbody:hover {
+.connections.replay .replay-table tbody:hover {
   background: transparent;
 }
-.replay-table tr:hover {
+.connections .replay-table tr:hover {
   background: var(--subtle);
 }
-.replay-app {
+.connections .replay-app {
   display: flex;
   align-items: center;
   gap: 7px;
 }
-.replay-app span, .replay-table td {
+.connections .replay-app span,
+.connections .replay-table td {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.replay .replay-table td:last-child {
+.connections.replay .replay-table td:last-child {
   text-align: left;
 }
-.replay footer {
+.connections.replay footer {
   min-height: 38px;
   padding-block: 5px;
 }
-.history .summary article strong {
+.connections.history .summary article strong {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.history .vacant p {
+.connections.history .vacant p {
   max-width: 380px;
   line-height: 1.75;
 }
@@ -137,127 +111,99 @@
   font-variant-numeric: tabular-nums;
   container-type: inline-size;
 }
-.route-notice {
-  position: absolute;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: 90%;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 10px 15px;
-  background: var(--card);
-  box-shadow: 0 4px 20px #14326c24;
-}
-.route-notice span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.route-notice button {
-  flex: none;
-  color: var(--brand);
-  font-weight: 600;
-}
-.summary {
+.connections .summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 18px 0;
 }
-.summary article {
+.connections .summary article {
   padding: 0 var(--pad);
   display: grid;
   gap: 3px;
 }
-.summary article + article {
+.connections .summary article + article {
   border-left: 1px solid var(--divider);
 }
-.summary article > div,
-.state {
+.connections .summary article > div,
+.connections .state {
   display: flex;
   align-items: center;
   gap: 7px;
   color: var(--body);
   font-weight: 500;
 }
-.summary svg {
+.connections .summary svg {
   color: var(--brand);
 }
-.summary .up,
-.up {
+.connections .summary .up {
   color: var(--positive);
 }
-.summary .down,
-.down {
+.connections .summary .down {
   color: var(--blue);
 }
-.summary strong {
+.connections .summary strong {
   font-weight: 640;
   font-size: clamp(18px, 2.1cqw, 26px);
   white-space: nowrap;
   letter-spacing: -0.03em;
 }
-.summary span {
+.connections .summary span {
   font-size: 12px;
   color: var(--quiet);
 }
-.state:before {
+.connections .state:before {
   content: '';
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--weak);
 }
-.state.live:before {
+.connections .state.live:before {
   background: var(--green);
 }
-.records {
+.connections .records {
   display: flex;
   flex-direction: column;
   min-height: 0;
   padding: 0;
   overflow: hidden;
 }
-.toolbar {
+.connections .toolbar {
   padding: 16px 18px;
   gap: 8px;
 }
-.toolbar .connection-search {
+.connections .toolbar .connection-search {
   position: relative;
   min-width: 170px;
 }
-.connection-search svg {
+.connections .connection-search svg {
   position: absolute;
   color: var(--quiet);
   top: 50%;
   left: 10px;
   transform: translateY(-50%);
 }
-.connection-search input[type='search'] {
+.connections .connection-search input[type='search'] {
   width: 100%;
   padding-left: 33px;
 }
-.sampling {
+.connections .sampling {
   display: flex;
   gap: 6px;
   align-items: center;
 }
-.sampling button {
+.connections .sampling button {
   width: 34px;
   padding: 0;
 }
-.feedback {
+.connections .feedback {
   padding: 0 18px 10px;
 }
-.feedback button {
+.connections .feedback button {
   width: 24px;
   height: 24px;
 }
-.vacant {
+.connections .vacant {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -268,7 +214,7 @@
   gap: 8px;
   color: var(--quiet);
 }
-.vacant > svg {
+.connections .vacant > svg {
   background: var(--tint);
   color: var(--brand);
   border-radius: 16px;
@@ -276,15 +222,15 @@
   padding: 14px;
   margin-bottom: 4px;
 }
-.vacant h2 {
+.connections .vacant h2 {
   color: var(--ink);
   font-weight: 600;
   font-size: 15px;
 }
-.vacant button {
+.connections .vacant button {
   margin-top: 8px;
 }
-.scroll {
+.connections .scroll {
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -292,7 +238,7 @@
   min-height: 0;
   scrollbar-gutter: stable;
 }
-table {
+.connections table {
   width: 100%;
   min-width: 680px;
   table-layout: fixed;
@@ -300,46 +246,46 @@ table {
   border-collapse: separate;
   line-height: 1.45;
 }
-.check-col {
+.connections .check-col {
   width: 43px;
 }
-.route-col {
+.connections .route-col {
   width: 23%;
 }
-.rate-col {
+.connections .rate-col {
   width: 13%;
 }
-.age-col {
+.connections .age-col {
   width: 86px;
 }
-.action-col {
+.connections .action-col {
   width: 82px;
 }
 
-.row-actions {
+.connections .row-actions {
   white-space: nowrap;
 }
-.row-actions button {
+.connections .row-actions button {
   display: inline-flex;
   vertical-align: middle;
 }
-.quick-route {
+.connections .quick-route {
   width: 29px;
   height: 29px;
   color: var(--quiet);
 }
-.quick-route:enabled:hover,
-.quick-route[aria-pressed='true'] {
+.connections .quick-route:enabled:hover,
+.connections .quick-route[aria-pressed='true'] {
   background: var(--tint);
   color: var(--brand);
 }
-th,
-td {
+.connections th,
+.connections td {
   text-align: left;
   padding: 10px 6px;
   vertical-align: middle;
 }
-th {
+.connections th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -349,10 +295,10 @@ th {
   font-weight: 500;
   white-space: nowrap;
 }
-th.sortable {
+.connections th.sortable {
   padding-block: 4px;
 }
-.sort-button {
+.connections .sort-button {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -362,75 +308,75 @@ th.sortable {
   border-radius: 5px;
   font-variant-numeric: normal;
 }
-.sort-button:hover,
-.sort-button[aria-pressed='true'] {
+.connections .sort-button:hover,
+.connections .sort-button[aria-pressed='true'] {
   color: var(--brand);
 }
-.sort-button[aria-pressed='true'] {
+.connections .sort-button[aria-pressed='true'] {
   font-weight: 650;
 }
-.sort-button[aria-pressed='false'] svg {
+.connections .sort-button[aria-pressed='false'] svg {
   color: var(--weak);
 }
-td {
+.connections td {
   border-bottom: 1px solid var(--divider);
 }
-th:first-child,
-td:first-child:not(.detail),
-td:last-child:not(.detail) {
+.connections th:first-child,
+.connections td:first-child:not(.detail),
+.connections td:last-child:not(.detail) {
   text-align: center;
 }
-input[type='checkbox'] {
+.connections input[type='checkbox'] {
   width: 14px;
   height: 14px;
   cursor: pointer;
   accent-color: var(--brand);
   vertical-align: middle;
 }
-tbody:hover {
+.connections tbody:hover {
   background: color-mix(in srgb, var(--subtle) 55%, var(--card));
 }
-tbody.marked {
+.connections tbody.marked {
   background: color-mix(in srgb, var(--tint) 48%, var(--card));
 }
-.target {
+.connections .target {
   display: flex;
   align-items: center;
   gap: 7px;
   width: 100%;
   text-align: left;
 }
-.target span {
+.connections .target span {
   min-width: 0;
   flex: 1;
 }
-.target svg {
+.connections .target svg {
   color: var(--quiet);
   flex: none;
   transform: rotate(-90deg);
   transition: transform 0.16s;
 }
-.target[aria-expanded='true'] svg {
+.connections .target[aria-expanded='true'] svg {
   transform: none;
   color: var(--brand);
 }
-.target:hover b {
+.connections .target:hover b {
   color: var(--brand);
 }
-td :is(b, small) {
+.connections td :is(b, small) {
   display: block;
   font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-td small {
+.connections td small {
   color: var(--quiet);
   font-size: 11.5px;
   font-weight: 400;
   margin-top: 3px;
 }
-td em {
+.connections td em {
   font-size: 10px;
   font-style: normal;
   display: inline-block;
@@ -441,151 +387,151 @@ td em {
   border-radius: 5px;
   margin-right: 6px;
 }
-.numeric {
+.connections .numeric {
   text-align: right;
 }
-.elapsed {
+.connections .elapsed {
   color: var(--body);
   font-size: 12px;
 }
-.unplug {
+.connections .unplug {
   width: 29px;
   height: 29px;
   color: var(--quiet);
 }
-.unplug:enabled:hover {
+.connections .unplug:enabled:hover {
   background: color-mix(in srgb, var(--tool-alert) 10%, var(--card));
   color: var(--tool-alert);
 }
-.detail {
+.connections .detail {
   padding: 12px 24px 18px;
   user-select: text;
 }
-dl {
+.connections dl {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px 20px;
 }
-dt {
+.connections dt {
   color: var(--quiet);
   font-size: 11.5px;
   margin-bottom: 3px;
 }
-dd {
+.connections dd {
   color: var(--body);
   overflow-wrap: anywhere;
 }
-footer {
+.connections footer {
   padding: 9px 16px;
   min-height: 54px;
   border-top: 1px solid var(--line);
   font-size: 12px;
 }
-.clear {
+.connections .clear {
   color: var(--brand);
   padding: 5px;
 }
-.selection {
+.connections button.selection {
   min-height: 30px;
   font-size: 12px;
   padding: 4px 10px;
 }
-.connections :deep(dialog p) {
+.connections dialog p {
   white-space: pre-line;
 }
-.vacant p {
+.connections .vacant p {
   overflow-wrap: anywhere;
   max-width: 100%;
 }
-.connections :deep(dialog .tool-primary) {
+.connections dialog .tool-primary {
   background: var(--tool-alert);
   border-color: transparent;
 }
 @container (max-width:840px) {
-  .history .toolbar .connection-search {
+  .connections.history .toolbar .connection-search {
     min-width: 108px;
   }
-  .history .toolbar :is(input, select, .machine) {
+  .connections.history .toolbar :is(input, select, .machine) {
     font-size: 12px;
   }
-  .history .toolbar :is(select, .machine, .replay-date) {
+  .connections.history .toolbar :is(select, .machine, .replay-date) {
     padding-inline: 5px;
   }
-  .history .toolbar .range input {
+  .connections.history .toolbar .range input {
     width: 126px;
     padding-inline: 5px;
   }
-  .toolbar {
+  .connections .toolbar {
     padding: 12px;
     gap: 6px;
   }
-  .summary article {
+  .connections .summary article {
     padding: 0 14px;
   }
-  .summary {
+  .connections .summary {
     padding: 14px 0;
   }
-  .summary span {
+  .connections .summary span {
     font-size: 11px;
   }
-  td,
-  th {
+  .connections td,
+  .connections th {
     padding-inline: 4px;
   }
-  .rate-col {
+  .connections .rate-col {
     width: 97px;
   }
-  .check-col {
+  .connections .check-col {
     width: 34px;
   }
-  .action-col {
+  .connections .action-col {
     width: 70px;
   }
-  .route-col {
+  .connections .route-col {
     width: 20%;
   }
-  .numeric b {
+  .connections .numeric b {
     font-size: 12px;
   }
-  dl {
+  .connections dl {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @container (max-width: 660px) {
-  .history .toolbar .connection-search {
+  .connections.history .toolbar .connection-search {
     flex-basis: 100%;
   }
-  .history .toolbar .replay-date {
+  .connections.history .toolbar .replay-date {
     flex: 1;
   }
 }
 @container (max-width: 555px) {
-  .summary {
+  .connections .summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 10px;
     padding-block: 10px;
   }
-  .summary article:nth-child(3) {
+  .connections .summary article:nth-child(3) {
     border-left: 0;
   }
-  .summary article {
+  .connections .summary article {
     gap: 0;
   }
-  .toolbar {
+  .connections .toolbar {
     padding-block: 8px;
   }
-  .toolbar .connection-search {
+  .connections .toolbar .connection-search {
     flex-basis: 100%;
   }
-  .history .toolbar select {
+  .connections.history .toolbar select {
     min-width: 0;
     flex: 1;
     padding-inline: 5px;
   }
-  .history .toolbar .range {
+  .connections.history .toolbar .range {
     flex: 1 1 100%;
   }
-  .history .toolbar .range input {
+  .connections.history .toolbar .range input {
     flex: 1;
     width: auto;
     min-width: 0;

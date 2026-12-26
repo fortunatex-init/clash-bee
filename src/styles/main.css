@@ -128,9 +128,7 @@ svg {
 .topbar,
 .demo,
 .hero-copy .connection,
-.node-speed,
 .section-title,
-.period,
 .speeds,
 .speed > div,
 .mode-box .modelabel,
@@ -146,12 +144,7 @@ svg {
 .message,
 .search,
 .list-tools,
-.nodes button,
-.enhance-status,
-.optionlist button,
-.actual,
-.choices label,
-.editline {
+.enhance-status {
   display: flex;
   align-items: center;
 }
@@ -233,8 +226,7 @@ svg {
 .hero button:focus-visible {
   outline-color: #b6e4ff;
 }
-.iconbtn:hover,
-.optionlist button:hover {
+.iconbtn:hover {
   background: var(--subtle);
   color: var(--brand);
 }
@@ -334,9 +326,7 @@ main {
 .fast label,
 .modelabel,
 .usage > div:first-child,
-.enhance-status,
-.actual,
-.editline {
+.enhance-status {
   justify-content: space-between;
 }
 .topbar {
@@ -461,34 +451,6 @@ h3 {
   box-shadow: 0 0 0 1px #6c778226;
   overflow: hidden;
 }
-.node-speed {
-  font-size: 12px;
-  color: var(--positive);
-  font-weight: 550;
-  gap: 6px;
-  white-space: nowrap;
-}
-.bars {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 1.5px;
-  height: 12px;
-}
-.bars i {
-  width: 2.5px;
-  background: currentColor;
-  border-radius: 1px;
-  height: 4px;
-}
-.bars i:nth-child(2) {
-  height: 6.5px;
-}
-.bars i:nth-child(3) {
-  height: 9px;
-}
-.bars i:nth-child(4) {
-  height: 12px;
-}
 .power {
   position: relative;
   display: grid;
@@ -571,27 +533,6 @@ h3 {
   display: flex;
   flex-direction: column;
 }
-.period {
-  position: relative;
-  color: var(--quiet);
-  font-size: 12px;
-  margin-right: -4px;
-}
-.period select {
-  appearance: none;
-  outline-offset: 1px;
-  background: var(--card);
-  padding: 5px 22px 5px 6px;
-  border-radius: 6px;
-}
-.period select:hover {
-  background: var(--subtle);
-}
-.period svg {
-  pointer-events: none;
-  position: absolute;
-  right: 4px;
-}
 .speeds {
   margin-top: clamp(13px, 2.1vh, 28px);
   gap: clamp(28px, 4.7vw, 80px);
@@ -635,71 +576,6 @@ h3 {
   font-size: 12px;
   color: var(--quiet);
   font-weight: 450;
-}
-.chart {
-  display: grid;
-  grid-template-columns: 25px 1fr;
-  grid-template-rows: 1fr 22px;
-  flex: 1;
-  margin: 24px 2px 0 0;
-  min-height: 110px;
-  font-size: 11px;
-  color: var(--weak);
-}
-.scale {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin: -8.5px 0;
-  font-variant-numeric: tabular-nums;
-}
-.axis {
-  grid-column: 2;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  transform: translateY(4px);
-}
-.plot {
-  position: relative;
-  cursor: crosshair;
-}
-.lines {
-  position: absolute;
-  inset: 0;
-  height: 100%;
-  width: 100%;
-  overflow: visible;
-}
-.cursor {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border-left: 1px dashed var(--quiet);
-  pointer-events: none;
-}
-.tip {
-  white-space: nowrap;
-  position: absolute;
-  left: 8px;
-  top: 0;
-  box-shadow: 0 4px 20px #0001;
-  background: var(--card);
-  padding: 7px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--blue);
-}
-.tip.flip {
-  left: auto;
-  right: 8px;
-}
-.tip span {
-  display: block;
-}
-.tip span + span {
-  color: var(--positive);
 }
 .quick .section-title .iconbtn {
   height: 28px;

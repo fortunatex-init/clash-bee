@@ -1,5 +1,6 @@
 //! 本地字节管道。仅允许安装账户读写数据，不授予创建管道实例或访问远程端点的权限。
 use super::*;
+use crate::mihomo::proxy::service_session::{Request, Session};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{File, OpenOptions},
@@ -214,7 +215,12 @@ fn send<T: Serialize>(file: &mut File, value: &T) -> Result<()> {
 }
 
 /// 客户端仅通过固定接口访问服务。不将 Mihomo 的控制器地址和口令交出服务进程。
-pub(crate) struct Channel(Mutex<Option<File>>);
+pub(crate) struct Channel {
+    /// 每次仅锁定一对请求和应答，避免并发调用读到彼此的帧。
+    file: Mutex<Option<File>>,
+    /// 同一会话的多次测速仍按批串行，选点、快照和停机不需要这把锁。
+    delay: Mutex<()>,
+}
 
 impl Channel {
     pub(crate) fn connect() -> Result<Self> {
@@ -254,12 +260,37 @@ impl Channel {
                 return Err(ACCESS.into());
             }
         }
-        Ok(Self(Mutex::new(Some(file))))
+        Ok(Self {
+            file: Mutex::new(Some(file)),
+            delay: Mutex::new(()),
+        })
+    }
+
+    /// 提交后在管道锁外等候，每次只询问本会话的当前批次，服务端仍负责实际超时。
+    pub(crate) fn node_delay(
+        &self,
+        names: &[String],
+        group: Option<&str>,
+        options: &crate::config::delay::Options,
+    ) -> Result<Value> {
+        let _batch = self.delay.lock().map_err(|_| UNAVAILABLE)?;
+        self.call(&Request::NodeDelay {
+            names: names.to_vec(),
+            group: group.map(str::to_owned),
+            options: options.clone(),
+        })?;
+        loop {
+            thread::sleep(Duration::from_millis(50));
+            let result = self.call(&Request::TakeNodeDelay)?;
+            if !result.is_null() {
+                return Ok(result);
+            }
+        }
     }
 
     /// 单个转发实例串行请求。帧错误后关闭管道，不把迟到的响应误作下一次结果。
     pub(crate) fn call(&self, request: &impl Serialize) -> Result<Value> {
-        let mut slot = self.0.lock().map_err(|_| UNAVAILABLE)?;
+        let mut slot = self.file.lock().map_err(|_| UNAVAILABLE)?;
         let file = slot.as_mut().ok_or(UNAVAILABLE)?;
         match send(file, request).and_then(|_| receive::<Result<Value>>(file)) {
             Ok(reply) => reply,
@@ -270,7 +301,7 @@ impl Channel {
         }
     }
     pub(crate) fn closed(&self) -> bool {
-        self.0
+        self.file
             .try_lock()
             .is_ok_and(|s| s.as_ref().is_none_or(|f| available(f).is_err()))
     }
@@ -293,9 +324,12 @@ fn authenticate(file: &mut File, verify: impl FnOnce(&[u8; 32], &str) -> Result<
 
 /// 同一根管道终身只对应一个转发实例，断开、超时或服务停止时由析构回收。
 pub(super) fn serve(mut file: File) -> Result<()> {
-    use crate::mihomo::proxy::service_session::{Request, Session};
     authenticate(&mut file, identity::client)?;
-    let mut session = Session::default();
+    serve_session(file, Session::default())
+}
+
+/// 只处理已认证管道上的请求，所有响应仍由同一个线程按帧写入。
+fn serve_session(mut file: File, mut session: Session) -> Result<()> {
     while !host::stopping() && session.alive() {
         if available(&file)? == 0 {
             thread::sleep(Duration::from_millis(25));
@@ -315,6 +349,77 @@ pub(super) fn serve(mut file: File) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 故意不回复回环测速请求，确认同一管道能在测速结束前切换节点并读回实际选择。
+    #[test]
+    fn select_during_pending_node_delay() {
+        let name = format!(r"\\.\pipe\ClashBee.Test.{}", uuid::Uuid::new_v4());
+        let mut listener = listen_at(&name, &sid().unwrap(), true).unwrap();
+        let client = Channel::open(&name, std::process::id()).unwrap();
+        assert!(accept(&listener).unwrap());
+        let hash = digest(&std::env::current_exe().unwrap()).unwrap();
+        let (proof, verify) = identity::test_signature(hash);
+        let server = thread::spawn(move || {
+            authenticate(&mut listener, verify).unwrap();
+            serve_session(listener, Session::isolated()).unwrap();
+        });
+        assert_eq!(client.call(&proof).unwrap(), env!("BEE_PROTOCOL"));
+        assert_eq!(
+            client.call(&Request::Snapshot).unwrap()["groups"]["main"]["now"],
+            "slow"
+        );
+        let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        http.set_nonblocking(true).unwrap();
+        let options = serde_json::from_value(json!({
+            "url": format!("http://{}/test", http.local_addr().unwrap()), "timeout": 5000
+        }))
+        .unwrap();
+        // 失败批次也要释放结果槽，后续请求不能读到上一批的错误。
+        assert!(
+            client
+                .node_delay(&["missing".into()], Some("main"), &options)
+                .is_err()
+        );
+        thread::scope(|scope| {
+            let delay = scope.spawn(|| client.node_delay(&["slow".into()], Some("main"), &options));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match http.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => pause(deadline).unwrap(),
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            // 即使绕过客户端的测速锁，服务端也不能覆盖尚未取回的批次。
+            assert!(
+                client
+                    .call(&Request::NodeDelay {
+                        names: vec!["next".into()],
+                        group: Some("main".into()),
+                        options: options.clone()
+                    })
+                    .is_err()
+            );
+            client
+                .call(&Request::Choose {
+                    group: "main".into(),
+                    name: "next".into(),
+                })
+                .unwrap();
+            let view = client.call(&Request::Snapshot).unwrap();
+            assert_eq!(view["groups"]["main"]["now"], "next");
+            assert!(!delay.is_finished());
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let values = delay.join().unwrap().unwrap();
+            assert!(values[0].as_u64().is_some_and(|ms| ms > 0));
+        });
+        assert!(client.call(&Request::TakeNodeDelay).is_err());
+        client.call(&Request::Close).unwrap();
+        server.join().unwrap();
+    }
+
     /// 验证握手使用真实客户端映像，认证后仍能传输大帧并检测断开。
     #[test]
     fn isolated_real_pipe_round_trip_and_disconnect() {

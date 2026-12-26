@@ -120,13 +120,14 @@ impl Default for ConnectionRetentionDays {
 }
 
 impl ConnectionRetentionDays {
+    /// 缺失或越界的保留期统一使用连接明细的默认天数。
     fn hours(self) -> u64 {
-        RetentionDays(if (1..=RetentionDays::MAX).contains(&self.0) {
+        let days = if (1..=RetentionDays::MAX).contains(&self.0) {
             self.0
         } else {
-            7
-        })
-        .hours()
+            Self::default().0
+        };
+        u64::from(days) * 24
     }
 }
 
@@ -399,22 +400,12 @@ pub enum Request {
     Refresh {
         id: Uuid,
     },
-    Schedule {
-        id: Uuid,
-        minutes: Option<u32>,
-    },
     Activate {
         id: Uuid,
     },
     /// 原始链接只供主动打开的分享或修改窗口使用，不放入常规订阅快照。
     ShareLink {
         id: Uuid,
-    },
-    /// 仅替换指定订阅的下次更新地址，旧地址用于识别过期编辑。
-    UpdateAddress {
-        id: Uuid,
-        original: String,
-        address: String,
     },
     /// 一次保存订阅名称、更新地址或自动更新中实际改过的项。省略的字段保持原值。
     UpdateProfile {
@@ -556,6 +547,10 @@ fn changed_selection(mut selected: Selection, change: SelectionChange) -> Result
         SelectionChange::HomeGroups { names } => selected.home_groups = Some(names),
         SelectionChange::Delay { key, value } => selected.delay.change(&key, value)?,
         SelectionChange::Field { key, value } => {
+            // 离线保存不经过内核预检。混合端口允许显式写入 0 关闭入口，越界值不得落盘。
+            if key == "port" && value.as_u64().is_none_or(|port| port > u16::MAX as u64) {
+                return Err("代理端口无效或重复".into());
+            }
             selected.local.insert(key, value);
         }
         SelectionChange::Follow { key: None } => selected.local.clear(),
@@ -1113,6 +1108,17 @@ pub(crate) fn remember_before_exit() -> Result<()> {
     remember_connection(&Storage::open()?, &crate::mihomo::proxy::status())
 }
 
+/// 检测和图标请求都从本机配置重新定位已保存的站点，编辑中的草稿不参与访问。
+fn saved_service(id: &str) -> Result<Site> {
+    Storage::open()?
+        .read_settings()?
+        .service_sites
+        .unwrap_or_else(service_check::defaults)
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or_else(|| "检测服务不存在".into())
+}
+
 /// 手动连接和启动恢复共用当前订阅、授权、端口检查和系统代理处理流程。
 pub fn core(operation: crate::mihomo::Operation) -> Result<Value> {
     use crate::mihomo::{self, Operation, proxy};
@@ -1170,16 +1176,10 @@ pub fn core(operation: crate::mihomo::Operation) -> Result<Value> {
             )
         }
         Operation::CheckService { instance, site } => {
-            // 检测请求只接受已保存的站点 ID，地址不能由本次请求临时替换。
-            let sites = Storage::open()?
-                .read_settings()?
-                .service_sites
-                .unwrap_or_else(service_check::defaults);
-            let target = sites
-                .into_iter()
-                .find(|row| row.id == site)
-                .ok_or("检测服务不存在")?;
-            service_check::run(instance, target)
+            service_check::run(instance, saved_service(&site)?)
+        }
+        Operation::ServiceIcon { instance, site } => {
+            service_check::fetch_icon(instance, saved_service(&site)?)
         }
         Operation::NetworkDiagnosis {
             item,
@@ -1460,50 +1460,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             storage.set_setting(&mut settings, GlobalChange::HistoryRetention(scope, days))?;
             return Ok(json!(days));
         }
-        Request::Schedule { id, minutes } => {
-            let entry = entries
-                .iter_mut()
-                .find(|e| e.id == id)
-                .ok_or("订阅不存在")?;
-            if entry.protected_url.is_empty() {
-                return Err("文件订阅没有在线更新地址".into());
-            }
-            entry.custom_minutes = minutes;
-            #[cfg(not(windows))]
-            entry.protect_saved_address()?;
-            save(&index, &entries)?;
-            return Ok(Value::Null);
-        }
         Request::ShareLink { id } => return Ok(Value::String(known(id)?.address()?)),
-        Request::UpdateAddress {
-            id,
-            original,
-            address,
-        } => {
-            let current = known(id)?.address()?;
-            if current != original {
-                return Err("订阅地址已变更，请重新打开后再修改".into());
-            }
-            let address = address.trim();
-            if current == address {
-                return Ok(Value::Null);
-            }
-            subscriptions::parse_address(address)?;
-            // 与导入时按链接复用订阅的逻辑一致，不合并或覆盖另一个订阅的增强项。
-            if entries
-                .iter()
-                .any(|e| e.id != id && e.address().is_ok_and(|url| url == address))
-            {
-                return Err("此地址已用于其他订阅".into());
-            }
-            let item = entries
-                .iter_mut()
-                .find(|e| e.id == id)
-                .ok_or("订阅不存在")?;
-            item.protected_url = secret::transform(address.as_bytes(), true)?;
-            save(&index, &entries)?;
-            return Ok(Value::Null);
-        }
         Request::UpdateProfile {
             id,
             route,
@@ -1774,6 +1731,32 @@ mod profile_tests;
 mod tests {
     use super::*;
 
+    /// 离线写入的混合端口必须与内核预检采用相同的整数范围。
+    #[test]
+    fn offline_mixed_port_validates_before_save() {
+        let set = |value| {
+            changed_selection(
+                Selection::default(),
+                SelectionChange::Field {
+                    key: "port".into(),
+                    value,
+                },
+            )
+        };
+        for value in [
+            json!(-1),
+            json!(65536),
+            json!(1.5),
+            json!("80"),
+            Value::Null,
+        ] {
+            assert!(set(value).is_err());
+        }
+        for port in [0, 1, 65535] {
+            assert_eq!(set(json!(port)).unwrap().local["port"], port);
+        }
+    }
+
     /// 缺少桌面配置或单独缺少关闭选项时采用新默认值，不能覆盖旧文件中保存的 false。
     #[test]
     fn desktop_defaults_preserve_saved_choices() {
@@ -2031,7 +2014,11 @@ mod tests {
         assert_eq!(view["settings"]["trafficRetentionDays"], 12);
         assert_eq!(view["settings"]["connectionRetentionDays"], 7);
         assert_eq!(view["settings"]["logRetentionDays"], 30);
+        assert_eq!(history_hours(&storage.settings).unwrap(), (7 * 24, 720));
         let change = |scope, days| execute_in(&storage, Request::HistoryRetention { scope, days });
+        // 已保存的 30 天是有效偏好，重新加载也不能被默认值覆盖。
+        change(HistoryScope::Connection, 30).unwrap();
+        assert_eq!(history_hours(&storage.settings).unwrap(), (720, 720));
         assert_eq!(quality_hours(&storage.settings).unwrap(), 720);
         change(HistoryScope::NodeQuality, 90).unwrap();
         assert!(change(HistoryScope::NodeQuality, 0).is_err());
@@ -2154,7 +2141,7 @@ mod tests {
         .unwrap();
         let edit = |id: Uuid, original: &str, address: &str| {
             run(serde_json::from_value(json!({
-                "action":"updateAddress", "id":id, "original":original, "address":address
+                "action":"updateProfile", "id":id, "original":original, "address":address
             }))
             .unwrap())
         };

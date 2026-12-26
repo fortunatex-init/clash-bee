@@ -10,10 +10,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import collect_release_files
+import prepare_release
 import publish_release
 from wait_checks import passed_platforms
 from release_assets import (
     PLATFORMS,
+    build_matrix,
     check_job_name,
     expected_names,
     installer_names,
@@ -22,6 +24,66 @@ from release_assets import (
     platform_files,
     present_platforms,
 )
+
+
+class BuildMatrixTest(unittest.TestCase):
+    """检查首次发布、部分补发和仅补元数据时生成的 GitHub Actions 矩阵。"""
+
+    def test_full_build(self):
+        """原生安装包格式、文件后缀和 runner 与打包及验证脚本保持一致。"""
+        self.assertEqual(
+            [(p["platform"], p["os"], p["bundle"], p["ext"]) for p in build_matrix("1.0.0", [])],
+            [
+                ("windows-x64", "windows-2025", "nsis", "exe"),
+                ("windows-arm64", "windows-11-arm", "nsis", "exe"),
+                ("macos-arm64", "macos-15", "dmg", "dmg"),
+                ("macos-x64", "macos-15-intel", "dmg", "dmg"),
+                ("linux-x64", "ubuntu-24.04", "appimage", "AppImage"),
+                ("linux-arm64", "ubuntu-24.04-arm", "appimage", "AppImage"),
+            ],
+        )
+
+    def test_each_missing_file(self):
+        """只缺一个文件时只重建该平台，元数据由 publish 直接补齐。"""
+        version = "1.0.0-rc.1"
+        for name in expected_names(version):
+            with self.subTest(name=name):
+                names = [item for item in expected_names(version) if item != name]
+                expected = [p["id"] for p in PLATFORMS if name in platform_files(version, p["id"])]
+                self.assertEqual([p["platform"] for p in build_matrix(version, names)], expected)
+
+    def test_prepare_outputs(self):
+        """模拟 GitHub API，区分首次发布、查询异常、补元数据和完整版本。"""
+        version = "1.0.0"
+        with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
+            Path("package.json").write_text(json.dumps({"version": version}))
+            Path("src-tauri").mkdir()
+            Path("src-tauri/Cargo.toml").write_text(f'[package]\nversion = "{version}"')
+            with (
+                patch.dict(os.environ, GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v1.0.0",
+                           GITHUB_REPOSITORY="test/repo", GITHUB_SHA="current", GITHUB_OUTPUT="outputs"),
+                patch.object(prepare_release.subprocess, "run") as view,
+                patch.object(prepare_release.subprocess, "check_output") as api,
+            ):
+                view.return_value.returncode = 1
+                view.return_value.stderr = "HTTP 503"
+                with self.assertRaisesRegex(SystemExit, "503"):
+                    prepare_release.main()
+                self.assertFalse(Path("outputs").exists())
+                view.return_value.stderr = "release not found"
+                api.return_value = "identical"
+                prepare_release.main()
+                matrix = json.loads(Path("outputs").read_text().split("matrix=")[1])
+                self.assertEqual(matrix, build_matrix(version, []))
+                Path("outputs").write_text("")
+                view.return_value.returncode = 0
+                api.side_effect = ["current", "identical", "current"]
+                view.return_value.stdout = json.dumps({"assets": [{"name": n} for n in installer_names(version)]})
+                prepare_release.main()
+                self.assertEqual(Path("outputs").read_text(), "tag=v1.0.0\nmatrix=[]\n")
+                view.return_value.stdout = json.dumps({"assets": [{"name": n} for n in expected_names(version)]})
+                with self.assertRaisesRegex(SystemExit, "already exists"):
+                    prepare_release.main()
 
 
 class CombinedMacChecksTest(unittest.TestCase):

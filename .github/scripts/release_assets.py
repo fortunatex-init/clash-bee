@@ -2,11 +2,12 @@
 
 from pathlib import Path
 
-# 每个平台对应 Desktop checks 的 runner 标签，以及该平台必须一起发布的附件后缀。
+# 检查和打包使用同一台型，打包矩阵与补发判断共用平台和附件清单。
 PLATFORMS = (
     {
         "id": "windows-x64",
         "check_os": "windows-2025",
+        "bundle": "nsis",
         "files": ("windows-x64.exe", "windows-x64-portable.zip"),
         "updates": (
             ("windows-x86_64", "windows-x64.exe"),
@@ -16,6 +17,7 @@ PLATFORMS = (
     {
         "id": "windows-arm64",
         "check_os": "windows-11-arm",
+        "bundle": "nsis",
         "files": ("windows-arm64.exe", "windows-arm64-portable.zip"),
         "updates": (
             ("windows-aarch64", "windows-arm64.exe"),
@@ -25,24 +27,28 @@ PLATFORMS = (
     {
         "id": "macos-arm64",
         "check_os": "macos-15",
+        "bundle": "dmg",
         "files": ("macos-arm64.dmg", "macos-arm64.app.tar.gz"),
         "updates": (("darwin-aarch64", "macos-arm64.app.tar.gz"),),
     },
     {
         "id": "macos-x64",
         "check_os": "macos-15-intel",
+        "bundle": "dmg",
         "files": ("macos-x64.dmg", "macos-x64.app.tar.gz"),
         "updates": (("darwin-x86_64", "macos-x64.app.tar.gz"),),
     },
     {
         "id": "linux-x64",
         "check_os": "ubuntu-24.04",
+        "bundle": "appimage",
         "files": ("linux-x64.AppImage",),
         "updates": (("linux-x86_64", "linux-x64.AppImage"),),
     },
     {
         "id": "linux-arm64",
         "check_os": "ubuntu-24.04-arm",
+        "bundle": "appimage",
         "files": ("linux-arm64.AppImage",),
         "updates": (("linux-aarch64", "linux-arm64.AppImage"),),
     },
@@ -98,6 +104,21 @@ def missing_platforms(version, names):
     """补发只重打这些平台。"""
     published = set(present_platforms(version, names))
     return [platform["id"] for platform in PLATFORMS if platform["id"] not in published]
+
+
+def build_matrix(version, names):
+    """只为附件未齐的平台申请 runner。每组首个附件是 Tauri 原生安装包。"""
+    missing = missing_platforms(version, names)
+    return [
+        {
+            "os": platform["check_os"],
+            "platform": platform["id"],
+            "bundle": platform["bundle"],
+            "ext": platform["files"][0].rsplit(".", 1)[1],
+        }
+        for platform in PLATFORMS
+        if platform["id"] in missing
+    ]
 
 
 def is_complete(version, names):

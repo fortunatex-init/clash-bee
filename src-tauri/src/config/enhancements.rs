@@ -398,6 +398,17 @@ fn settings_view(cloud: &Value, fields: &Overlay) -> Result<Value> {
     )
 }
 
+/// 编辑列表和转发实例分别对生效的主规则按原序取摘要。保留重复项和参数，避免用内核改写后的表达式猜测归属。
+pub(crate) fn rule_order<'a>(rules: impl Iterator<Item = &'a Value>) -> String {
+    let mut hash = Sha256::new();
+    for rule in rules {
+        let text = rule.as_str().unwrap_or_default();
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(text.as_bytes());
+    }
+    digest_hex(hash)
+}
+
 /// 高级设置中的路由集合名称来自集合编辑器，改名后旧列表草稿也应失效。
 pub(super) fn revision(bytes: &[u8], patch: &Value, providers: Option<&Value>) -> Result<String> {
     let mut hash = Sha256::new();
@@ -408,12 +419,17 @@ pub(super) fn revision(bytes: &[u8], patch: &Value, providers: Option<&Value>) -
         hash.update([0]);
         hash.update(serde_json::to_vec(changes).map_err(|_| BAD)?);
     }
+    Ok(digest_hex(hash))
+}
+
+/// 规则顺序和配置版本使用相同的十六进制编码。
+fn digest_hex(hash: Sha256) -> String {
     use std::fmt::Write;
     let mut revision = String::with_capacity(64);
     for byte in hash.finalize() {
         let _ = write!(revision, "{byte:02x}");
     }
-    Ok(revision)
+    revision
 }
 
 /// 只触碰请求的字段。空列表、空映射、关闭和端口 0 都可以是显式选择。

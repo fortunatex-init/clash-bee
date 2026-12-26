@@ -498,4 +498,60 @@ function reset() {
     </div>
   </div>
 </template>
-<style scoped src="./connections.css"></style>
+<style src="./connections.css"></style>
+<style scoped>
+.source-switch,
+.view-switch {
+  background: color-mix(in srgb, var(--line) 75%, var(--back));
+}
+.source-switch button,
+.view-switch button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 29px;
+  padding: 0 13px;
+  gap: 6px;
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .source-switch button,
+  .view-switch button {
+    padding: 0 8px;
+  }
+  .view-switch span {
+    display: none;
+  }
+}
+.routing-host {
+  position: relative;
+  min-width: 0;
+  font-size: 13px;
+}
+.route-notice {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90%;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 15px;
+  background: var(--card);
+  box-shadow: 0 4px 20px #14326c24;
+}
+.route-notice span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.route-notice button {
+  flex: none;
+  color: var(--brand);
+  font-weight: 600;
+}
+</style>

@@ -14,7 +14,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { t } from '@/lib/i18n'
 import type { ServiceSite, ServiceSites } from '@/types/globalConfig'
-import { serviceLabels } from './serviceSites'
+import { serviceItems } from './serviceSites'
+import ServiceIcon from '@/components/ServiceIcon.vue'
 import { client } from '@/services/client'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 
@@ -85,7 +86,7 @@ async function save(sites: ServiceSite[]) {
 }
 
 /** 只翻译未改名的内置服务，用户输入的标题原样展示。 */
-const sites = computed(() => serviceLabels(list.value))
+const sites = computed(() => serviceItems(list.value))
 
 /** 收到响应时才有耗时。网络错误与站点已响应但拒绝访问分开呈现。 */
 type Result = { status: number; ms: number } | { error: 'timeout' | 'unreachable' }
@@ -132,7 +133,7 @@ async function runAll() {
   batch.value = true
   failure.value = ''
   results.clear()
-  const queue = sites.value.map(([site]) => site)
+  const queue = sites.value.map(site => site.id)
   /** 三个工作循环从同一队列取任务，避免单个慢站点拖住整批。 */
   async function next() {
     while (token === generation && !failure.value && queue.length) {
@@ -165,7 +166,7 @@ function state(site: string) {
   }
 }
 
-const items = computed(() => sites.value.map(([id, name]) => ({ id, name, ...state(id) })))
+const items = computed(() => sites.value.map(site => ({ ...site, ...state(site.id) })))
 </script>
 
 <template>
@@ -230,7 +231,11 @@ const items = computed(() => sites.value.map(([id, name]) => ({ id, name, ...sta
             :aria-label="t('检测 ', 'Check ') + item.name + ' · ' + item.label + ' ' + (item.duration ?? '')"
             @click="check(item.id)"
           >
-            <span class="name"><span :title="item.name">{{ item.name }}</span><RefreshCw v-if="item.tone !== 'running'" :size="14" /></span>
+            <span class="name">
+              <ServiceIcon v-if="!diagnostics" :site="item" :instance="instance" />
+              <span class="site-name" :title="item.name">{{ item.name }}</span>
+              <RefreshCw v-if="item.tone !== 'running'" :size="14" />
+            </span>
             <span class="result" :class="item.tone">
               <Transition name="verdict">
                 <component :is="item.icon" :size="14" :class="{ spin: item.tone === 'running' }" />
@@ -326,7 +331,7 @@ header,
   font-variant-numeric: tabular-nums;
 }
 .tools .edit-sites { margin-left: auto; color: var(--brand); }
-.name span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.site-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-right: auto; }
 .name svg { flex: none; }
 .empty { padding: 45px 0; text-align: center; color: var(--quiet); }
 dialog .tools .run {
@@ -360,7 +365,7 @@ dialog .tools .run {
   color: var(--ink);
   font-size: 14px;
   font-weight: 600;
-  justify-content: space-between;
+  gap: 7px;
 }
 .name svg {
   color: var(--brand);

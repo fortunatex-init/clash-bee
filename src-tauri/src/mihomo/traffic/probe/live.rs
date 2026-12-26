@@ -1,12 +1,10 @@
-//! 操作录制的内核日志补采。只消费本转发实例的脱敏批次，不回查日志库或写入连接表。
-use super::{Capture, Event, Flow, Recent, applications, history};
+//! 操作录制订阅后台采集的路由，额外的临时日志只在录制时可见。
+use super::super::collection::Samples;
+use super::{Capture, Event, Recent};
 use crate::journal::stream::Batch;
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc};
 
-/// 仅在相邻的快照周期内匹配同一端点，防止端口复用吞掉另一条短连接。
-const SAMPLE_MS: i64 = 1000;
-
-/// 只在准备好日志后订阅，非录制期间不保留脱敏批次。
+/// 录制游标独立于普通连接历史，保证结束前读取最后一个日志批次。
 #[derive(Default)]
 pub(super) struct Live {
     through: i64,
@@ -32,15 +30,30 @@ struct Pending {
 }
 
 impl Recent {
-    /// 仅在本次录制内解析日志，两个批次之间没有日志也要推进停止时使用的时间。
+    /// 普通路由用于补齐短连接。临时调高级别产生的日志仍仅供本次录制使用。
     pub(crate) fn observe_logs(&mut self, through: i64, batch: Option<Arc<Batch>>) {
         let previous = self.live.through;
         self.live.through = through;
-        if let Some(session) = &mut self.live.session
-            && previous < session.until
-        {
-            session.ingest(batch.as_deref(), &mut self.revision);
+        let mut session = self.live.session.as_mut().filter(|s| previous < s.until);
+        if let Some(active) = &mut session {
+            active.interrupted |= batch.as_ref().is_none_or(|b| b.incomplete());
         }
+        let Some(batch) = batch else { return };
+        // 操作录制只接收统一采集器识别过的事件。临时调高级别时额外获得的日志不会排入历史。
+        self.collection.observe(through, &batch, |row| {
+            if let Some(active) = &mut session
+                && (active.from..=active.until).contains(&row.event.started)
+                && row.app.key == active.selected
+            {
+                self.revision += 1;
+                active.pending.push(Pending {
+                    source: row.source,
+                    revision: self.revision,
+                    event: row.event.clone(),
+                    removed: None,
+                });
+            }
+        });
     }
 
     /// 起点和日志订阅在同一把锁下确定，第一批数据不必等待界面下一次轮询。
@@ -81,22 +94,12 @@ impl Recent {
         if session.pending.is_empty() {
             return;
         }
-        let mut sockets = HashMap::<_, Vec<_>>::new();
-        // 仅为还未确认的日志构建索引，大量历史连接不在每次轮询时重复分配。
-        for p in &session.pending {
-            if p.removed.is_none() {
-                sockets
-                    .entry((p.source, p.event.network == "TCP", p.event.port))
-                    .or_default();
-            }
+        let mut samples = Samples::default();
+        for p in session.pending.iter().filter(|p| p.removed.is_none()) {
+            samples.expect(p.source, &p.event);
         }
-        for row in self.rows.values() {
-            if let (Some(source), Some(started)) = (row.source, row.started)
-                && matches!(row.network.as_str(), "TCP" | "UDP")
-                && let Some(entries) = sockets.get_mut(&(source, row.network == "TCP", row.port))
-            {
-                entries.push((started, row));
-            }
+        for (id, row) in &self.collection.rows {
+            samples.insert(id, row, false);
         }
         session.pending.retain_mut(|p| {
             if let Some(rev) = p.removed {
@@ -110,23 +113,8 @@ impl Recent {
             if e.started > session.until {
                 return false;
             }
-            let matched = sockets
-                .get_mut(&(p.source, e.network == "TCP", e.port))
-                .and_then(|rows| {
-                    // 两者时间分别来自内核和本地接收，防止端口被后续连接复用时吞掉新事件。
-                    let idx = rows
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (at, row))| {
-                            at.abs_diff(e.started) <= SAMPLE_MS as u64
-                                && (row.flow.host.eq_ignore_ascii_case(&e.flow.host)
-                                    || row.flow.host.is_empty())
-                        })
-                        .min_by_key(|(_, (at, _))| at.abs_diff(e.started))?
-                        .0;
-                    Some(rows.swap_remove(idx).1)
-                });
-            if let Some(row) = matched
+            let matched = samples.take(p.source, e);
+            if let Some((_, row)) = matched
                 && (!row.app.key.is_empty() || row.started.is_some_and(|t| t < session.from))
             {
                 // 快照可能给出更准确的应用归属、建立时间和链路。临时记录即使已经下发也要撤回。
@@ -141,89 +129,12 @@ impl Recent {
             // 窗口已确认收到且快照已覆盖时，只在窗口保留该短连接。
             p.revision > after
                 || matched.is_some()
-                || self.sampled <= e.started.saturating_add(SAMPLE_MS)
+                || self.sampled
+                    <= e.started
+                        .saturating_add(super::super::collection::SAMPLE_MS as i64)
         });
         batch.cursor = self.revision;
     }
-}
-
-impl Session {
-    /// 收到截止时间后不再接收新连接。丢批或断流时沿用原有录制不完整提示。
-    fn ingest(&mut self, batch: Option<&Batch>, revision: &mut u64) {
-        self.interrupted |= batch.is_none_or(Batch::incomplete);
-        let Some(batch) = batch else { return };
-        for (started, line) in batch.routes() {
-            if (self.from..=self.until).contains(&started)
-                && let Some((source, mut event)) = parse(line, started, &self.selected)
-            {
-                *revision += 1;
-                event.key = format!("log-{revision}");
-                self.pending.push(Pending {
-                    source,
-                    revision: *revision,
-                    event,
-                    removed: None,
-                });
-            }
-        }
-    }
-}
-
-/// 仅接受 Mihomo 明确标注进程和成功路由的 TCP/UDP 消息，忽略拨号失败、无进程及自由文本。
-fn parse(line: &str, started: i64, selected: &str) -> Option<(SocketAddr, Event)> {
-    let (network, rest) = line.strip_prefix('[')?.split_once("] ")?;
-    if !matches!(network, "TCP" | "UDP") || line.contains(['\r', '\n', '\0']) {
-        return None;
-    }
-    let (client, rest) = rest.split_once(" --> ")?;
-    let (source, process) = client.strip_suffix(')')?.split_once('(')?;
-    let source: SocketAddr = source.parse().ok()?;
-    if source.port() == 0 || applications::log_owner(process)? != selected {
-        return None;
-    }
-    let (target, route) = rest.split_once(' ')?;
-    let (host, port) = target.rsplit_once(':')?;
-    let host = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    if history::safe(host).is_empty() {
-        return None;
-    }
-    let (rule, path) = if let Some(path) = route.strip_prefix("using ") {
-        ("", path)
-    } else {
-        route.strip_prefix("match ")?.split_once(" using ")?
-    };
-    let (rule, payload) = rule
-        .strip_suffix(')')
-        .and_then(|r| r.split_once('('))
-        .unwrap_or((rule, ""));
-    if !rule.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') || path.is_empty() {
-        return None;
-    }
-    // 内核显示为 策略组[实际出口]，快照及界面约定链首为最终出口。
-    let chains = match path.strip_suffix(']').and_then(|r| r.split_once('[')) {
-        Some((group, node)) if !group.is_empty() && !node.is_empty() => {
-            vec![node.into(), group.into()]
-        }
-        _ => vec![path.into()],
-    };
-    Some((
-        source,
-        Event {
-            key: String::new(),
-            started,
-            network: network.into(),
-            port: Some(port.parse().ok()?),
-            flow: Flow {
-                host: host.into(),
-                chains,
-                rule: rule.into(),
-                payload: history::safe(payload).into(),
-            },
-        },
-    ))
 }
 
 #[cfg(test)]

@@ -83,7 +83,7 @@ async fn client(app: tauri::AppHandle, request: Command) -> Result<serde_json::V
     Ok(result)
 }
 
-/// 开发桥单独处理带序号的下载任务，普通命令及无序号的调试请求仍顺序执行。
+/// 开发桥单独处理带序号的下载和测速任务，普通命令及无序号的调试请求仍顺序执行。
 #[cfg(debug_assertions)]
 fn development_session() {
     use std::io::BufRead;
@@ -104,8 +104,17 @@ fn development_session() {
             let command =
                 serde_json::from_str::<Command>(body).map_err(|_| "请求格式不正确".to_string());
             match (id, command) {
-                // 竞技场请求耗时较长，开发桥要能同时处理停止、状态轮询和普通操作。
-                (Some(id), Ok(cmd @ Command::Core(mihomo::Operation::ArenaTest { .. }))) => {
+                // 与桌面端一致，等待测速或图标时仍要处理选点、停止和状态回读。
+                (
+                    Some(id),
+                    Ok(
+                        cmd @ (Command::Core(
+                            mihomo::Operation::ArenaTest { .. }
+                            | mihomo::Operation::ServiceIcon { .. },
+                        )
+                        | Command::Config(config::Request::Delay { .. })),
+                    ),
+                ) => {
                     scope.spawn(move || {
                         let _ = development_reply(Some(id), Ok(cmd));
                     });

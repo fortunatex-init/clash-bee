@@ -19,6 +19,8 @@ pub(super) struct Hit {
 #[derive(Default, PartialEq)]
 pub(crate) struct Index {
     pub(super) profile: Uuid,
+    /// 标识构建此实例时的完整主规则顺序，独立于只统计唯一命中的索引。
+    pub(super) order: String,
     hits: HashMap<Key, Option<Hit>>,
 }
 
@@ -60,13 +62,15 @@ impl Key {
 }
 
 impl Index {
-    /// 单次遍历主规则。子规则不在主表中展示，和主规则相同也不能冒认其编号。
+    /// 保留主规则顺序。子规则不在主表中展示，和主规则相同也不能冒认其编号。
     pub(super) fn new(profile: Uuid, data: &Value, local: &[usize]) -> Self {
+        let rules = data["rules"].as_array().into_iter().flatten();
         let mut index = Self {
             profile,
+            order: crate::config::enhancements::rule_order(rules.clone()),
             ..Default::default()
         };
-        for (i, row) in data["rules"].as_array().into_iter().flatten().enumerate() {
+        for (i, row) in rules.enumerate() {
             if let Some(key) = Key::parse(row) {
                 let local = local.binary_search(&i).is_ok();
                 index

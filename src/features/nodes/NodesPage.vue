@@ -2,6 +2,7 @@
 import { count, locale, t } from '@/lib/i18n'
 import { computed, defineAsyncComponent, nextTick, onScopeDispose, ref, watch } from 'vue'
 import {
+  Activity,
   Check,
   ChartNoAxesCombined,
   Trophy,
@@ -19,9 +20,11 @@ import {
   LoaderCircle,
   EyeOff,
   Star,
+  Pin,
   SquarePen,
 } from '@lucide/vue'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
+import { useNotice } from '@/composables/useNotice'
 import SettingSegments from '@/features/overrides/SettingSegments.vue'
 import SearchPanel from '@/components/SearchPanel.vue'
 import CollectionEditor from '@/features/collections/CollectionEditor.vue'
@@ -37,9 +40,12 @@ import { splitFavorites } from './catalog'
 import { animateFilter } from './nodeMotion'
 import NodeFavorite from './NodeFavorite.vue'
 import NodeNoteDialog from './NodeNoteDialog.vue'
+import { changeRuntimeProxy, type RuntimeTarget } from './runtimeProxy'
 
 // 用户打开时才加载曲线和统计逻辑，保持节点列表首屏轻量。
 const NodeQualityDialog = defineAsyncComponent(() => import('./NodeQualityDialog.vue'))
+// 内核详情按需加载，不增加普通选点和离线测速的请求。
+const NodeRuntimeDialog = defineAsyncComponent(() => import('./NodeRuntimeDialog.vue'))
 // 竞技场是节点页内的临时视图，返回时保留搜索、排序和展开状态。
 const NodeArena = defineAsyncComponent(() => import('./NodeArena.vue'))
 const arena = ref(false)
@@ -79,7 +85,7 @@ const groupLabels: Record<string, string> = {
 }
 // 离开节点页后停止提交新的测速批次，保留已完成的测量结果。
 const controls = useDelay()
-const { groups, globalMode, directMode, targets, pending, progress } = storeToRefs(controls)
+const { groups, globalMode, directMode, targets, pending, progress, switching } = storeToRefs(controls)
 const { delay, measure, stop, chosen, choose, restricted } = controls
 const { query, keyword, identities, kind, matchesGroup, matchesMember } = useNodeSearch(
   () => store.nodes, () => groups.value, store.nodeNote,
@@ -90,10 +96,59 @@ const menu = ref<HTMLElement>()
 const groupList = ref<HTMLElement>()
 const context = ref<{ group: string; name: string }>()
 const editing = ref<string>()
+const { notify } = useNotice()
+const runtimeTarget = ref<RuntimeTarget>()
+const instance = computed(() => store.runtime?.instance)
+const changing = ref<string>()
 
-/** 右键只提供实际节点的操作，不触发切换或测速。 */
+/** 全局视图和无组订阅使用内核的 GLOBAL，其余策略组保留原名。 */
+function runtimeGroup(name: string) {
+  return globalMode.value || !store.groups.length ? 'GLOBAL' : name
+}
+
+/** 仅手动组提供临时切换，自动组固定操作留在运行详情中。 */
+const temporary = computed(() => {
+  const item = context.value
+  if (!item || !instance.value || groupIndex.value.get(item.group)?.type !== 'select') return
+  const name = runtimeGroup(item.group)
+  const group = store.runtime?.groups[name]
+  if (group?.all.includes(item.name) && group.now !== item.name) return { ...item, target: name }
+})
+
+/** 右键临时切换只修改当前内核，保留普通点击保存选择的行为。 */
+async function switchTemporarily() {
+  const item = temporary.value
+  const id = instance.value
+  if (!id || !item || changing.value || store.busy || switching.value.has(item.group)) return
+  menu.value?.hidePopover()
+  changing.value = item.group
+  try {
+    const message = await changeRuntimeProxy(id, item.target, false, item.name)
+    if (instance.value === id) notify(message)
+  } catch (error) {
+    if (instance.value === id && error instanceof Error) notify(error.message)
+  } finally {
+    if (instance.value === id) changing.value = undefined
+  }
+}
+
+/** 顶栏可查看当前模式未展示的内置代理，组标题和成员菜单直接打开对应详情。 */
+function inspectRuntime(mode: RuntimeTarget['mode'], name?: string) {
+  menu.value?.hidePopover()
+  if (instance.value) runtimeTarget.value = { mode, name }
+}
+
+// 断开、切换订阅或更换内核时，不保留旧实例的详情和操作目标。
+watch(instance, () => {
+  runtimeTarget.value = undefined
+  changing.value = undefined
+  menu.value?.hidePopover()
+  context.value = undefined
+})
+
+/** 在线时嵌套组和内置出口也有运行详情，收藏、备注及质量分析仍只属于实际节点。 */
 async function openMenu(event: MouseEvent | KeyboardEvent, group: string, name: string) {
-  if (!store.nodeMap.has(name) || !menu.value) return
+  if ((!store.nodeMap.has(name) && !instance.value) || !menu.value) return
   event.preventDefault()
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const mouse = event instanceof MouseEvent && event.clientX > 0
@@ -142,6 +197,7 @@ function analyze(group: string, preferred?: string | null) {
 }
 watch([() => store.profile?.id, () => store.mode], () => {
   arena.value = false
+  runtimeTarget.value = undefined
   menu.value?.hidePopover()
   quality.value = undefined
   context.value = undefined
@@ -194,6 +250,8 @@ const filtered = computed(() =>
     return [
       {
         group,
+        // 固定项不替代 selected。固定成员失效时，实际出口仍可能切换。
+        fixed: store.runtime?.groups[runtimeGroup(group.name)]?.fixed,
         display: byName.value.get(group.name)!,
         members,
         analysisNode: starred && !members.includes(selected ?? '') ? members[0] : selected,
@@ -311,6 +369,9 @@ async function applyNode(member: string) {
   <NodeArena v-if="arena && store.profile" @close="arena = false" />
   <template v-else>
   <Teleport to="#page-actions">
+    <button v-if="instance" class="arena-entry" aria-haspopup="dialog" @click="inspectRuntime('groups')">
+      <Activity :size="16" />{{ t('运行详情', 'Runtime details') }}
+    </button>
     <button v-if="store.profile" class="arena-entry" @click="arena = true">
       <Trophy :size="16" />{{ t('节点竞技场', 'Proxy arena') }}
     </button>
@@ -377,11 +438,11 @@ async function applyNode(member: string) {
     </p>
     <div ref="groupList" class="groups">
       <section
-        v-for="({ group, display, members, selected, analysisNode, batch, starred, testLabel }, i) in filtered"
+        v-for="({ group, display, members, selected, fixed, analysisNode, batch, starred, testLabel }, i) in filtered"
         :key="group.name"
         class="proxy-group"
       >
-        <div class="group-heading" :class="{ flat: globalMode }">
+        <div class="group-heading" :class="{ flat: globalMode, online: !!instance }">
           <button
             v-if="!globalMode"
             class="group-row"
@@ -394,9 +455,9 @@ async function applyNode(member: string) {
               ><b :title="store.profile.groups.length ? group.name : display.label">{{
                 display.label
               }}</b
-              ><small
+              ><small :title="fixed ? t('已固定', 'Pinned') + ' · ' + fixed : undefined"
                 >{{ groupLabels[group.type] ? t(groupLabels[group.type]) : group.type }} ·
-                {{ count(members.length, '项') }}</small
+                {{ count(members.length, '项') }}<template v-if="fixed"> · {{ t('已固定', 'Pinned') }} {{ fixed }}</template></small
               ></span
             >
             <img
@@ -495,6 +556,17 @@ async function applyNode(member: string) {
               <ChartNoAxesCombined :size="16" /><span>{{ t('质量分析', 'Quality') }}</span>
             </button>
             <button
+              v-if="instance"
+              type="button"
+              class="runtime-trigger"
+              aria-haspopup="dialog"
+              :aria-label="t('运行详情', 'Runtime details') + ' · ' + display.label"
+              :title="t('查看策略组运行详情', 'View group runtime details')"
+              @click="inspectRuntime('groups', runtimeGroup(group.name))"
+            >
+              <Activity :size="17" />
+            </button>
+            <button
               type="button"
               class="locate"
               :disabled="!selected || !group.proxies.includes(selected)"
@@ -521,7 +593,8 @@ async function applyNode(member: string) {
                 >
                   <button
                     class="member"
-                    :disabled="group.type !== 'select' || store.busy || restricted(member)"
+                    :disabled="group.type !== 'select' || store.busy || changing === group.name || restricted(member)"
+                    :aria-busy="switching.get(group.name)?.member === member"
                     :title="restricted(member) ? groupOnly : identities.has(member) ? titleFor(member) : undefined"
                     :aria-pressed="member === selected"
                     @click="choose(group, member)"
@@ -550,9 +623,16 @@ async function applyNode(member: string) {
                           {{ restricted(member) ? t('无法全局选择', 'Outside GLOBAL') + ' · ' : '' }}{{ kind(member, identities.get(member)?.annotation?.note) }}
                         </small>
                       </span>
-                      <Check v-if="member === selected" :size="16" />
                     </template>
+                    <LoaderCircle
+                      v-if="switching.get(group.name)?.member === member"
+                      class="spinning"
+                      :size="16"
+                      :aria-label="t('正在切换节点', 'Switching proxy')"
+                    />
+                    <Check v-else-if="!byName.has(member) && member === selected" :size="16" />
                   </button>
+                  <Pin v-if="member === fixed" class="fixed-member" :size="15" role="img" :aria-label="t('已固定', 'Pinned')" />
                   <NodeFavorite v-if="store.nodeMap.has(member)" :name="member" />
                   <button
                     v-if="store.nodeMap.has(member)"
@@ -589,14 +669,24 @@ async function applyNode(member: string) {
     </div>
   </SearchPanel>
   <div ref="menu" popover="auto" class="quality-menu" role="menu">
-    <NodeFavorite v-if="context" :name="context.name" menu @click="menu?.hidePopover()" />
-    <button v-if="context" role="menuitem" aria-haspopup="dialog" @click="editNote(context.name)">
-      <SquarePen :size="16" />{{ t('编辑别名与备注') }}
+    <template v-if="context && store.nodeMap.has(context.name)">
+      <NodeFavorite :name="context.name" menu @click="menu?.hidePopover()" />
+      <button role="menuitem" aria-haspopup="dialog" @click="editNote(context.name)">
+        <SquarePen :size="16" />{{ t('编辑别名与备注') }}
+      </button>
+      <button role="menuitem" @click="analyze(context.group, context.name)">
+        <ChartNoAxesCombined :size="16" />{{ t('查看质量分析', 'View node quality') }}
+      </button>
+    </template>
+    <button v-if="temporary" role="menuitem" :disabled="!!changing || store.busy || switching.has(temporary.group)"
+      @click="switchTemporarily">
+      <ArrowRightLeft :size="16" />{{ t('临时切换（不保存）', 'Switch without saving') }}
     </button>
-    <button v-if="context" role="menuitem" @click="analyze(context.group, context.name)">
-      <ChartNoAxesCombined :size="16" />{{ t('查看质量分析', 'View node quality') }}
+    <button v-if="context && instance" role="menuitem" aria-haspopup="dialog" @click="inspectRuntime('proxies', context.name)">
+      <Activity :size="16" />{{ t('运行详情与测速', 'Runtime details and test') }}
     </button>
   </div>
+  <NodeRuntimeDialog v-if="runtimeTarget && instance" :key="instance" :initial="runtimeTarget" @close="runtimeTarget = undefined" />
   <NodeNoteDialog
     v-if="editing && store.profile"
     :id="store.profile.id"
@@ -680,7 +770,8 @@ async function applyNode(member: string) {
   color: var(--brand);
   margin-left: 6px;
 }
-.member small {
+.member small,
+.group-name small {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -774,13 +865,16 @@ async function applyNode(member: string) {
 }
 .group-heading {
   position: relative;
+  --runtime-space: 0px;
 }
+.group-heading.online { --runtime-space: 36px; }
+.fixed-member { flex: none; color: var(--brand); margin-right: 5px; }
 .group-row {
-  padding-right: 422px;
+  padding-right: calc(422px + var(--runtime-space));
 }
 .flat .all-title:has(+ .test-bar .progress-label),
 .group-row:has(+ .test-bar .progress-label) {
-  padding-right: 492px;
+  padding-right: calc(492px + var(--runtime-space));
 }
 .group-row .chevron {
   position: absolute;
@@ -790,7 +884,7 @@ async function applyNode(member: string) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 16px 416px 16px 16px;
+  padding: 16px calc(416px + var(--runtime-space)) 16px 16px;
   color: var(--body);
   font-weight: 550;
 }
@@ -817,6 +911,7 @@ async function applyNode(member: string) {
   background: var(--line);
 }
 .test-bar .locate,
+.test-bar .runtime-trigger,
 .test-bar .test-all,
 .test-bar .favorite-filter,
 .test-bar .hide-failed {
@@ -859,9 +954,11 @@ async function applyNode(member: string) {
   color: var(--brand);
 }
 .test-bar .favorite-filter,
+.test-bar .runtime-trigger,
 .test-bar .hide-failed {
   margin-left: 0;
 }
+.runtime-trigger:hover { color: var(--brand); background: var(--tint); }
 .favorite-filter:is([aria-pressed=true], :hover) {
   color: #e6a013;
   background: color-mix(in srgb, currentColor 12%, var(--card));
@@ -992,11 +1089,13 @@ async function applyNode(member: string) {
 }
 .member svg:last-child {
   margin-left: auto;
+  flex: none;
 }
 .member:disabled {
   cursor: default;
 }
 .node-card:has(.member:enabled:hover),
+.node-card:has(.member[aria-busy='true']),
 .node-card.chosen {
   border-color: var(--brand);
   background: var(--tint);
@@ -1037,32 +1136,8 @@ async function applyNode(member: string) {
 .quality-menu button:is(:hover,:focus-visible) { color: var(--brand); background: var(--tint); }
 @media (max-width: 980px) {
   .quality-trigger span { display: none; }
-  .group-row, .all-title { padding-right: 366px; }
+  .group-row, .all-title { padding-right: calc(366px + var(--runtime-space)); }
   .flat .all-title:has(+ .test-bar .progress-label),
-  .group-row:has(+ .test-bar .progress-label) { padding-right: 436px; }
-}
-</style>
-
-<style>
-/* 只有产生有效排名才揭晓，停止测试和全不可达时不触发。 */
-@media (prefers-reduced-motion: no-preference) {
-  .arena:has(.rank.place-1) .arena-banner .art {
-    transform-origin: 70% 78%;
-    animation: arena-trophy .64s ease-out;
-  }
-  .arena:has(.rank.place-1) .arena-banner .leader { animation: arena-winner .3s ease-out; }
-  .arena .rank:is(.place-1, .place-2, .place-3) { animation: arena-medal .36s ease-out backwards; }
-  .arena .rank.place-2 { animation-delay: .09s; }
-  .arena .rank.place-3 { animation-delay: .18s; }
-}
-@keyframes arena-trophy {
-  from { transform: scale(.85); }
-  35% { transform: rotate(-9deg) scale(1.04); }
-  68% { transform: rotate(5deg); }
-}
-@keyframes arena-winner { from { opacity: 0; transform: translateY(5px); } }
-@keyframes arena-medal {
-  from { opacity: 0; transform: translateY(-12px) scale(.7); }
-  70% { transform: translateY(2px) scale(1.08); }
+  .group-row:has(+ .test-bar .progress-label) { padding-right: calc(436px + var(--runtime-space)); }
 }
 </style>

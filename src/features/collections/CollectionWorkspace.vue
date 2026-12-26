@@ -35,6 +35,8 @@ import {
 import { onBeforeRouteLeave } from 'vue-router'
 import type { Subscription } from '@/types/subscription'
 import RuleTable from '@/features/rules/RuleTable.vue'
+import RuleRuntimePanel from '@/features/rules/RuleRuntimePanel.vue'
+import { useRuleRuntime } from '@/features/rules/useRuleRuntime'
 import RuleSimulation from '@/features/rules/RuleSimulation.vue'
 import RuleSandbox from '@/features/rules/RuleSandbox.vue'
 import RuleConflicts from '@/features/rules/RuleConflicts.vue'
@@ -49,11 +51,16 @@ import SubRuleFields from './SubRuleFields.vue'
 const props = defineProps<{ id: string; name: string; profile?: Subscription }>()
 const emit = defineEmits<{ close: [] }>()
 const view = shallowRef<CollectionView | RuleIndex>()
-/** 敏感明细仅属于当前打开的侧栏，不合入列表和全局订阅。 */
+/** 敏感明细仅属于当前编辑器，不合入列表和全局订阅。 */
 const detail = shallowRef<CollectionItem>()
 const table = ref<InstanceType<typeof RuleTable>>()
-/** 打开诊断结果中的规则时保留工具上下文，关闭侧栏时清空。 */
+/** 从模拟或检查结果进入规则编辑时保留原工具，返回时无需重新输入。 */
 const tool = ref<'test' | 'check'>()
+const ruleDialog = ref<HTMLDialogElement>()
+/** 弹窗关闭后按稳定标识保留高亮，不让选中状态阻止再次编辑。 */
+const lastRule = ref('')
+/** 从结果定位规则后，返回时把焦点交还给原定位按钮。 */
+let returnTo: HTMLElement | undefined
 /** 沙盘只复制新增草稿，返回时保留原编辑器、筛选和翻页状态。 */
 const sandbox = shallowRef<{ raw: string; position: number }>()
 
@@ -121,6 +128,24 @@ const form = ref<{
 }>()
 const selected = ref('')
 const adding = ref(false)
+const modalEditor = computed(() => !!props.profile && mainRules.value && editing.value)
+// 确认框和保存反馈也必须位于原生弹窗内，避免被浏览器的模态焦点限制挡住。
+const inDialog = computed(() => modalEditor.value || !!tool.value)
+watch([modalEditor, tool, sandbox], ([editor, activeTool, draft]) => {
+  const dialog = ruleDialog.value
+  if (!dialog) return
+  if (draft || (!editor && !activeTool)) {
+    dialog.close()
+    returnTo = undefined
+    return
+  }
+  if (!dialog.open) dialog.showModal()
+  if (editor) dialog.querySelector<HTMLElement>('.ce-heading')?.focus()
+  else {
+    if (returnTo?.isConnected) returnTo.focus()
+    returnTo = undefined
+  }
+}, { flush: 'post' })
 const dirty = ref(false)
 const busy = ref(false)
 const epoch = ref(0)
@@ -142,6 +167,13 @@ const row = computed(() =>
   adding.value ? undefined : rows.value.find((r) => r.item.id === selected.value),
 )
 const item = computed(() => detail.value ?? row.value?.item)
+/** 弹窗强调编辑对象，集合和子规则侧栏沿用当前条目的名称。 */
+const editorTitle = computed(() => {
+  if (!modalEditor.value) return adding.value ? t('新增', 'New') + ' · ' + title.value : row.value?.title
+  if (adding.value) return t('新增规则', 'Add rule')
+  const number = row.value?.order ? ' #' + String(row.value.order).padStart(2, '0') : ''
+  return t('编辑规则', 'Edit rule') + number + ' · ' + row.value?.title
+})
 const needsDetail = computed(() => props.profile && !mainRules.value && item.value && item.value.source !== 'deleted' && !detail.value)
 const data = computed(() => {
   if (item.value && typeof item.value.value !== 'string') return item.value.value
@@ -160,6 +192,7 @@ function select(id = '', create = false) {
   adding.value = create
   dirty.value = create
   selected.value = id
+  if (mainRules.value && id) lastRule.value = id
   error.value = message.value = ''
   epoch.value++
   if (needsDetail.value) void loadDetail()
@@ -181,7 +214,7 @@ async function loadDetail() {
   }
 }
 
-/** 工具与编辑器占用同一侧栏。定位后仍保留原工具的输入和结果，方便返回。 */
+/** 工具与编辑器在同一弹窗内切换。定位后保留原工具的输入和结果。 */
 function showTool(next: 'test' | 'check') {
   guard(() => {
     section.value = 'rules'
@@ -195,6 +228,7 @@ async function locate(position: number) {
   if (busy.value || !mainRules.value) return
   const target = available.value[position - 1]
   if (!target) return
+  returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
   select(target.item.id)
   await table.value?.reveal(target.item.id, true)
 }
@@ -246,12 +280,19 @@ function requestClose() {
   }
   if (confirm.value) dismiss()
   else if (props.profile) guard(() => {
+    // 从工具定位后，关闭编辑只退回上一步。
+    if (!modalEditor.value) tool.value = undefined
     select()
-    tool.value = undefined
   })
   else guard(() => emit('close'))
 }
 defineExpose({ requestClose })
+
+/** 主规则关闭弹窗，其他编辑器保持原来取消当前草稿的行为。 */
+function cancelEdit() {
+  if (modalEditor.value) requestClose()
+  else select(selected.value || (props.profile ? undefined : rows.value[0]?.item.id))
+}
 
 /** 执行明确确认的单项操作，确认框关闭后不保留对旧草稿的引用。 */
 function accept() {
@@ -283,6 +324,12 @@ async function load() {
 onMounted(load)
 // 同一订阅自动更新时重读列表；有未保存草稿时保留旧版本，提交仍由原生端检查冲突。
 const outdated = ref(false)
+// 只给已加载的规则工作区绑定运行实例。旧草稿仍可编辑，不再向新实例提交临时操作。
+const ruleOrder = computed(() => {
+  const snapshot = view.value
+  return !outdated.value && snapshot && 'ruleOrder' in snapshot ? snapshot.ruleOrder : undefined
+})
+const { rules: runningRules, panel, run: runRuntime } = useRuleRuntime(section, rows, row, ruleOrder)
 watch(() => props.profile?.rules, () => {
   if (!props.profile || busy.value) return
   if (dirty.value || confirm.value) outdated.value = true
@@ -314,9 +361,12 @@ async function commit(change: Omit<CollectionChange, 'section'>) {
     const exists = entries.some((item) => item.id === id)
     if (props.profile) {
       const wasOpen = editing.value
-      const keep = exists && change.kind !== 'delete' && (wasOpen || change.kind !== 'move')
+      // 保存成功后回到列表或原工具。上移、下移时保留弹窗，方便连续调整。
+      const saved = mainRules.value && (change.kind === 'edit' || change.kind === 'add')
+      if (saved && id) lastRule.value = id
+      const keep = !saved && exists && change.kind !== 'delete' && (wasOpen || change.kind !== 'move')
       select(keep ? id : undefined)
-      if (exists && id && change.kind !== 'delete') await table.value?.reveal(id)
+      if (exists && id && change.kind !== 'delete') await table.value?.reveal(id, false, saved)
     } else {
       select(exists ? id : entries[0]?.id)
       if (selected.value) void list.value?.reveal(selected.value)
@@ -427,7 +477,7 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
     v-show="!sandbox"
     class="ce-workspace"
     :class="{ 'rules-workspace panel ce-host': profile }"
-    @keydown.esc="profile && !$event.defaultPrevented && requestClose()"
+    @keydown.esc="profile && !inDialog && !$event.defaultPrevented && requestClose()"
     @keydown.alt.up="shortcut($event, -1)"
     @keydown.alt.down="shortcut($event, 1)"
   >
@@ -438,10 +488,10 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
           <Button variant="outline" :disabled="busy || !view || outdated" @click="openSandbox">
             <Split />{{ t('规则沙盘', 'Rule sandbox') }}
           </Button>
-          <Button variant="outline" :disabled="busy || !view" :aria-pressed="tool === 'test' && !editing" @click="showTool('test')">
+          <Button variant="outline" :disabled="busy || !view" aria-haspopup="dialog" @click="showTool('test')">
             <FlaskConical />{{ t('模拟测试', 'Simulate') }}
           </Button>
-          <Button variant="outline" :disabled="busy || !view" :aria-pressed="tool === 'check' && !editing" @click="showTool('check')">
+          <Button variant="outline" :disabled="busy || !view" aria-haspopup="dialog" @click="showTool('check')">
             <ScanLine />{{ t('冲突检查', 'Check conflicts') }}
           </Button>
           <button class="reload" :disabled="busy" :title="t('重新读取', 'Reload')" :aria-label="t('重新读取', 'Reload')" @click="guard(load)">
@@ -477,16 +527,28 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
         <X :size="18" />
       </button>
     </header>
+    <dialog
+      v-if="profile" ref="ruleDialog" class="rule-dialog"
+      :class="{ 'editing-rule': modalEditor, 'checking-rules': !modalEditor && tool === 'check' }"
+      :aria-labelledby="modalEditor ? 'rule-edit-title' : tool === 'test' ? 'sim-title' : 'check-title'"
+      @cancel.prevent="requestClose"
+    >
+      <div v-if="tool" v-show="!modalEditor" class="rule-tool" :inert="!!confirm">
+        <RuleSimulation v-if="tool === 'test'" :profile @close="requestClose" @locate="locate" />
+        <RuleConflicts v-else :profile @close="requestClose" @locate="locate" />
+      </div>
+    </dialog>
     <div v-if="view" class="ce-body" :inert="!!confirm">
       <RuleTable
         v-if="profile"
         ref="table"
         :rows
         :section
-        :current="selected"
+        :current="selected || (mainRules ? lastRule : '')"
+        :running-rules="runningRules"
         :busy
         :dirty
-        :compact="editing || !!tool"
+        :compact="editing && !modalEditor"
         @add="guard(add)"
         @choose="(r) => selected !== r.item.id && guard(() => select(r.item.id))"
         @move="move"
@@ -524,176 +586,185 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
           </button>
         </div>
       </div>
-      <aside v-if="profile && tool" v-show="!editing" class="tool-pane">
-        <RuleSimulation v-if="tool === 'test'" :profile @close="requestClose" @locate="locate" />
-        <RuleConflicts v-else :profile @close="requestClose" @locate="locate" />
-      </aside>
-      <div v-if="!profile || editing" class="ce-content" :class="{ 'rule-editor': profile }">
-        <button v-if="tool" class="tool-back" :disabled="busy" @click="showTool(tool)">
-          <ArrowLeft :size="15" />{{ tool === 'test' ? t('返回模拟测试', 'Back to simulation') : t('返回冲突检查', 'Back to conflicts') }}
-        </button>
-        <template v-if="item || adding">
-          <div class="ce-row ce-heading">
-            <strong class="ce-grow ce-cut" :title="row?.title">{{
-              adding ? t('新增', 'New') + ' · ' + title : (mainRules && row?.order ? '#' + String(row.order).padStart(2, '0') + ' · ' : '') + row?.title
-            }}</strong>
-            <span v-if="item" class="ce-badge"
-              ><Cloud v-if="item.source === 'cloud'" :size="14" />{{ sourceLabel(item.source) }}</span
-            >
-            <template v-if="mainRules && row?.order">
-              <button
-                class="ce-icon"
-                :aria-label="t('上移规则', 'Move rule up')"
-                :disabled="busy || dirty || row.order === 1"
-                @click="step(-1)"
+      <Teleport :to="ruleDialog ?? 'body'" :disabled="!modalEditor">
+        <div v-if="!profile || editing" class="ce-content" :class="{ 'rule-editor': profile }" :inert="!!confirm">
+          <template v-if="item || adding">
+            <div class="ce-row ce-heading" :tabindex="modalEditor ? -1 : undefined">
+              <ListOrdered v-if="modalEditor" class="rule-symbol" :size="18" />
+              <strong class="ce-grow ce-cut" :id="modalEditor ? 'rule-edit-title' : undefined" :title="row?.title">
+                {{ editorTitle }}
+              </strong>
+              <span v-if="item" class="ce-badge"
+                ><Cloud v-if="item.source === 'cloud'" :size="14" />{{ sourceLabel(item.source) }}</span
               >
-                <ArrowUp :size="15" />
-              </button>
-              <button
-                class="ce-icon"
-                :aria-label="t('下移规则', 'Move rule down')"
-                :disabled="busy || dirty || row.order === available.length"
-                @click="step(1)"
-              >
-                <ArrowDown :size="15" />
-              </button>
-            </template>
-            <button v-if="profile" class="ce-icon" :disabled="busy" :aria-label="t('关闭', 'Close')" @click="requestClose"><X :size="16" /></button>
-          </div>
-          <div v-if="needsDetail" class="ce-center">
-            <button v-if="error" class="ce-btn" @click="loadDetail">{{ t('重试', 'Retry') }}</button>
-            <LoaderCircle v-else class="animate-spin" :size="18" />
-          </div>
-          <div v-else :key="epoch" class="ce-scroll" :inert="busy">
-            <p v-if="mainRules && row?.order" class="usage-note">{{ table?.usage(row.order) }}</p>
-            <p v-if="item?.source === 'deleted'" class="ce-muted">
-              {{
-                t(
-                  '此项已从本地配置删除，订阅原文仍保留。',
-                  'Removed locally. The original subscription is unchanged.',
-                )
-              }}
-            </p>
-            <template v-else-if="mainRules">
-              <label v-if="adding" class="ce-position"
-                >{{ t('插入位置', 'Position') }}
-                <input type="number" min="1" :max="available.length + 1" v-model.number="position" /> /
-                {{ available.length + 1 }}
-              </label>
-              <RuleFields
+              <template v-if="mainRules && row?.order">
+                <button
+                  class="ce-icon"
+                  :aria-label="t('上移规则', 'Move rule up')"
+                  :disabled="busy || dirty || row.order === 1"
+                  @click="step(-1)"
+                >
+                  <ArrowUp :size="15" />
+                </button>
+                <button
+                  class="ce-icon"
+                  :aria-label="t('下移规则', 'Move rule down')"
+                  :disabled="busy || dirty || row.order === available.length"
+                  @click="step(1)"
+                >
+                  <ArrowDown :size="15" />
+                </button>
+              </template>
+              <button v-if="profile" class="ce-icon" :disabled="busy" :aria-label="t('关闭', 'Close')" @click="requestClose"><X :size="16" /></button>
+            </div>
+            <div v-if="needsDetail" class="ce-center">
+              <button v-if="error" class="ce-btn" @click="loadDetail">{{ t('重试', 'Retry') }}</button>
+              <LoaderCircle v-else class="animate-spin" :size="18" />
+            </div>
+            <div v-else :key="epoch" class="ce-scroll" :inert="busy">
+              <RuleRuntimePanel
+                v-if="profile && row?.order && (mainRules || section === 'rule-providers')"
+                :panel :main="mainRules" :outdated
+                :source="typeof data.type === 'string' ? data.type : ''"
+                :usage="mainRules ? table?.usage(row.order) : undefined"
+                @run="runRuntime"
+              />
+              <p v-if="item?.source === 'deleted'" class="ce-muted">
+                {{
+                  t(
+                    '此项已从本地配置删除，订阅原文仍保留。',
+                    'Removed locally. The original subscription is unchanged.',
+                  )
+                }}
+              </p>
+              <template v-else-if="mainRules">
+                <label v-if="adding" class="ce-position"
+                  >{{ t('插入位置', 'Position') }}
+                  <input type="number" min="1" :max="available.length + 1" v-model.number="position" /> /
+                  {{ available.length + 1 }}
+                </label>
+                <RuleFields
+                  ref="form"
+                  :value="typeof item?.value === 'string' ? item.value : 'DOMAIN-SUFFIX,,DIRECT'"
+                  :policies
+                  :sub-rules="subRules"
+                  :rule-providers="ruleProviders"
+                  @change="dirty = true"
+                />
+                <p v-if="typeof item?.original === 'string' && item.original !== item.value" class="ce-muted original-rule">
+                  {{ t('订阅原值', 'Subscription value') }}　{{ item.original }}
+                </p>
+              </template>
+              <ProviderFields
+                v-else-if="section === 'proxy-providers' || section === 'rule-providers'"
                 ref="form"
-                :value="typeof item?.value === 'string' ? item.value : 'DOMAIN-SUFFIX,,DIRECT'"
+                :section
+                :payload-origins="item?.payloadOrigins"
+                :value="data"
+                :original="origin"
+                :adding
                 :policies
-                :sub-rules="subRules"
-                :rule-providers="ruleProviders"
                 @change="dirty = true"
               />
-              <p v-if="typeof item?.original === 'string' && item.original !== item.value" class="ce-muted original-rule">
-                {{ t('订阅原值', 'Subscription value') }}　{{ item.original }}
-              </p>
-            </template>
-            <ProviderFields
-              v-else-if="section === 'proxy-providers' || section === 'rule-providers'"
-              ref="form"
-              :section
-              :payload-origins="item?.payloadOrigins"
-              :value="data"
-              :original="origin"
-              :adding
-              :policies
-              @change="dirty = true"
-            />
-            <SubRuleFields
-              v-else-if="section === 'sub-rules'"
-              ref="form"
-              :value="data"
-              :original="origin"
-              :rule-ids="item?.ruleIds"
-              :original-rule-ids="item?.originalRuleIds"
-              :adding
-              :policies
-              :rule-providers="ruleProviders"
-              :sub-rules="subRules"
-              @change="dirty = true"
-            />
-            <ObjectFields
-              v-else
-              ref="form"
-              :data
-              :original="origin"
-              :providers="proxyProviders"
-              :group="section === 'proxy-groups'"
-              :policies
-              @change="dirty = true"
-            />
-          </div>
-          <div v-if="!needsDetail" class="ce-row ce-footer">
-            <button
-              v-if="item && item.source !== 'deleted'"
-              class="ce-btn ce-danger"
-              :disabled="busy || dirty"
-              @click="ask('delete')"
-            >
-              <Trash2 :size="14" />{{ t('删除', 'Delete') }}
-            </button>
-            <button
-              v-if="item && ['edited', 'deleted'].includes(item.source)"
-              class="ce-btn"
-              :disabled="busy || dirty"
-              @click="ask('restore')"
-            >
-              <RotateCcw :size="14" />{{ t('恢复订阅值', 'Restore') }}
-            </button>
-            <span class="ce-grow" />
-            <button
-              v-if="dirty"
-              class="ce-btn"
-              :disabled="busy"
-              @click="select(selected || (profile ? undefined : rows[0]?.item.id))"
-            >
-              {{ t('取消', 'Cancel') }}
-            </button>
-            <button
-              v-if="item?.source !== 'deleted'"
-              class="ce-btn ce-accent"
-              :disabled="!dirty || busy"
-              @click="save"
-            >
-              <Check :size="15" />{{ t('保存', 'Save') }}
-            </button>
-          </div>
-        </template>
-        <p v-else class="ce-center ce-muted">
-          {{ t('暂无条目，点击新增开始编辑。', 'No items yet. Choose Add to get started.') }}
-        </p>
-      </div>
+              <SubRuleFields
+                v-else-if="section === 'sub-rules'"
+                ref="form"
+                :value="data"
+                :original="origin"
+                :rule-ids="item?.ruleIds"
+                :original-rule-ids="item?.originalRuleIds"
+                :adding
+                :policies
+                :rule-providers="ruleProviders"
+                :sub-rules="subRules"
+                @change="dirty = true"
+              />
+              <ObjectFields
+                v-else
+                ref="form"
+                :data
+                :original="origin"
+                :providers="proxyProviders"
+                :group="section === 'proxy-groups'"
+                :policies
+                @change="dirty = true"
+              />
+            </div>
+            <div v-if="!needsDetail" class="ce-row ce-footer">
+              <button v-if="modalEditor && adding" class="ce-btn" :disabled="busy || outdated" @click="openSandbox">
+                <Split :size="14" />{{ t('规则沙盘', 'Rule sandbox') }}
+              </button>
+              <button
+                v-if="item && item.source !== 'deleted'"
+                class="ce-btn ce-danger"
+                :disabled="busy || dirty"
+                @click="ask('delete')"
+              >
+                <Trash2 :size="14" />{{ t('删除', 'Delete') }}
+              </button>
+              <button
+                v-if="item && ['edited', 'deleted'].includes(item.source)"
+                class="ce-btn"
+                :disabled="busy || dirty"
+                @click="ask('restore')"
+              >
+                <RotateCcw :size="14" />{{ t('恢复订阅值', 'Restore') }}
+              </button>
+              <span class="ce-grow" />
+              <button
+                v-if="modalEditor || dirty"
+                class="ce-btn"
+                :disabled="busy"
+                @click="cancelEdit"
+              >
+                <ArrowLeft v-if="tool" :size="14" />
+                <template v-if="tool">{{ tool === 'test' ? t('返回模拟测试', 'Back to simulation') : t('返回冲突检查', 'Back to conflicts') }}</template>
+                <template v-else>{{ t('取消', 'Cancel') }}</template>
+              </button>
+              <button
+                v-if="item?.source !== 'deleted'"
+                class="ce-btn ce-accent"
+                :disabled="!dirty || busy"
+                @click="save"
+              >
+                <Check :size="15" />{{ t('保存', 'Save') }}
+              </button>
+            </div>
+          </template>
+          <p v-else class="ce-center ce-muted">
+            {{ t('暂无条目，点击新增开始编辑。', 'No items yet. Choose Add to get started.') }}
+          </p>
+        </div>
+      </Teleport>
     </div>
     <div v-else class="ce-center ce-muted">
       <LoaderCircle v-if="busy" :size="22" class="animate-spin" />
       <button class="ce-btn" v-else @click="load">{{ t('重试', 'Retry') }}</button>
     </div>
-    <div v-if="!profile || error || message || editing" class="ce-status ce-row" role="status">
-      <LoaderCircle v-if="busy" class="animate-spin" :size="14" />
-      <span v-if="error" class="ce-danger">{{ error }}</span>
-      <span v-else-if="message && !dirty">{{ message }}</span>
-      <span v-else-if="mainRules && !dirty">{{
-        t('拖动左侧手柄排序，或使用 Alt + ↑ / ↓', 'Drag to reorder or press Alt + ↑ / ↓')
-      }}</span>
-      <span v-else>{{
-        t(
-          '仅保存本地更改，未修改的内容继续跟随订阅。',
-          'Only your edits are saved locally. Other values follow the subscription.',
-        )
-      }}</span>
-    </div>
-    <div v-if="confirm" class="ce-confirm" @click.self="dismiss">
-      <div role="alertdialog" aria-modal="true" aria-labelledby="ce-confirm-text">
-        <p id="ce-confirm-text">{{ confirm.text }}</p>
-        <div class="ce-row">
-          <button ref="cancelButton" class="ce-btn" @click="dismiss">{{ t('取消', 'Cancel') }}</button>
-          <button class="ce-btn ce-danger" @click="accept">{{ confirm.label }}</button>
+    <Teleport :to="ruleDialog ?? 'body'" :disabled="!inDialog">
+      <div v-if="!profile || error || message || (editing && !modalEditor)" class="ce-status ce-row" role="status">
+        <LoaderCircle v-if="busy" class="animate-spin" :size="14" />
+        <span v-if="error" class="ce-danger">{{ error }}</span>
+        <span v-else-if="message && !dirty">{{ message }}</span>
+        <span v-else-if="mainRules && !dirty">{{
+          t('拖动左侧手柄排序，或使用 Alt + ↑ / ↓', 'Drag to reorder or press Alt + ↑ / ↓')
+        }}</span>
+        <span v-else>{{
+          t(
+            '仅保存本地更改，未修改的内容继续跟随订阅。',
+            'Only your edits are saved locally. Other values follow the subscription.',
+          )
+        }}</span>
+      </div>
+      <div v-if="confirm" class="ce-confirm" @click.self="dismiss">
+        <div role="alertdialog" aria-modal="true" aria-labelledby="ce-confirm-text">
+          <p id="ce-confirm-text">{{ confirm.text }}</p>
+          <div class="ce-row">
+            <button ref="cancelButton" class="ce-btn" @click="dismiss">{{ t('取消', 'Cancel') }}</button>
+            <button class="ce-btn ce-danger" @click="accept">{{ confirm.label }}</button>
+          </div>
         </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>

@@ -62,7 +62,7 @@ async function confirm() {
 <template>
   <dialog
     ref="dialog"
-    class="tun-dialog"
+    class="network-prompt tun-dialog"
     aria-labelledby="tun-service-title"
     aria-describedby="tun-explain"
     @cancel.prevent="settleService(false)"
@@ -90,65 +90,11 @@ async function confirm() {
   </dialog>
 </template>
 <style scoped>
-.tun-dialog {
-  margin: auto;
-  padding: 24px;
-  width: 440px;
-  max-width: 92vw;
-  color: var(--ink);
-  background: var(--card);
-  border-radius: var(--r);
-  border: 1px solid var(--line);
-  box-shadow: 0 12px 48px #13235625;
-}
-.tun-dialog::backdrop {
-  background: #121a384d;
-  backdrop-filter: blur(3px);
-}
-header,
-footer {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-header span {
-  width: 42px;
-  height: 42px;
-  display: grid;
-  place-items: center;
-  border-radius: 12px;
-  color: var(--brand);
-  background: var(--tint);
-}
-h2 {
-  font-size: 17px;
-}
-small,
-.hint {
-  color: var(--quiet);
-  font-size: 12px;
-}
-p {
-  margin-top: 18px;
-  color: var(--body);
-  font-size: 14px;
-  line-height: 1.75;
-}
-.hint {
-  background: var(--subtle);
-  padding: 10px 12px;
-  border-radius: 10px;
-  margin-top: 12px;
-}
 [role='alert'] {
   color: #e15161;
 }
 .remove {
   background: #ca3647;
   color: white;
-}
-footer {
-  justify-content: flex-end;
-  margin-top: 22px;
 }
 </style>

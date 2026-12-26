@@ -199,13 +199,14 @@ export function connectionLabel(row: Row) {
 }
 
 /** 仅展开时拼装明细。命中规则和代理链由分流说明统一展示。 */
-export function details(row: Row) {
+export function details(row: Row, logOnly = false) {
   const c = row.item
   const m = c.metadata
   return [
     [t('来源地址', 'Source'), endpoint(m.sourceIP, m.sourcePort)],
     [t('目标地址', 'Destination'), endpoint(m.destinationIP, m.destinationPort)],
-    [t('开始时间', 'Started'), Number.isFinite(row.started) ? eventTime(row.started) : '—'],
+    // 日志只能确认接收时刻，不能将其当作内核提供的连接起点。
+    [logOnly ? t('日志时间', 'Logged') : t('开始时间', 'Started'), Number.isFinite(row.started) ? eventTime(row.started) : '—'],
     [
       t('入站', 'Inbound'),
       [m.type, m.inboundName, m.inboundIP && endpoint(m.inboundIP, m.inboundPort)]
@@ -215,6 +216,6 @@ export function details(row: Row) {
     [t('嗅探域名', 'Sniffed host'), m.sniffHost],
     [t('解析模式', 'DNS mode'), m.dnsMode],
     [t('进程', 'Process'), m.processPath || m.process],
-    [t('连接 ID', 'Connection ID'), c.id],
+    [t('连接 ID', 'Connection ID'), logOnly ? undefined : c.id],
   ].filter((entry): entry is [string, string] => !!entry[1])
 }

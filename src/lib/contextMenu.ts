@@ -2,7 +2,7 @@
 const EDITABLE_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number'])
 
 /** 判断右键目标是否为可编辑文本，以便保留系统编辑菜单。 */
-export function allowsNativeEditMenu(target: EventTarget | null): boolean {
+function allowsNativeEditMenu(target: EventTarget | null): boolean {
   const node = target instanceof Element ? target : target instanceof Node ? target.parentElement : null
   if (!node) return false
 

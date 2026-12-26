@@ -1,6 +1,11 @@
 //! 仅用临时数据库和合成连接验证累计值、跨页流向、保留窗口与数据最小化。
 use super::*;
 
+/// 普通查询用例各自使用独立列表，连续翻页用例显式共享同一个 Pages。
+fn query(local: &Path, filter: Filter, cutoff: i64) -> Result<Value> {
+    Pages::default().query(local, filter, cutoff)
+}
+
 impl Recorder {
     /// 老用例只描述活动连接，补齐对应的全局计数，已断开的流量不从全局值扣除。
     fn record(&mut self, local: &Path, snapshot: &Snapshot, now: i64) {
@@ -352,6 +357,169 @@ fn filters_and_groups_all_pages() {
     )
     .unwrap();
     assert_eq!(empty["total"], 0);
+}
+
+/// 同一毫秒建立的连接以序号稳定排序。翻页只读明细，主动刷新才重新读取新增连接和无明细流量。
+#[test]
+fn adjacent_pages_share_summary_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let pages = Pages::default();
+    let mut recorder = Recorder::default();
+    recorder.record(local, &sample(23, 10), 100);
+    recorder.record(local, &sample(23, 15), 3_600_100);
+    let list = |page, snapshot| Filter {
+        start: Some(0),
+        end: Some(7_200_000),
+        page,
+        snapshot,
+        ..Default::default()
+    };
+    let first = pages.query(local, list(1, None), 0).unwrap();
+    assert_eq!(first["total"], 23);
+    assert_eq!(first["targets"], 2);
+    assert_eq!(first["download"], 23 * 15);
+    let snapshot = first["snapshot"].as_i64();
+    recorder.record(local, &sample(24, 15), 3_600_200);
+    open(local)
+        .unwrap()
+        .execute(
+            "INSERT INTO history_extra(hour,down,up) VALUES(3600,101,17)
+         ON CONFLICT(hour) DO UPDATE SET down=101,up=17",
+            [],
+        )
+        .unwrap();
+    for (page, lo, hi) in [(2, 3, 13), (3, 0, 3), (2, 3, 13), (1, 13, 23)] {
+        let part = pages.query(local, list(page, snapshot), 0).unwrap();
+        assert_eq!(part["page"], page);
+        for key in [
+            "snapshot",
+            "total",
+            "targets",
+            "download",
+            "upload",
+            "extraDownload",
+            "extraUpload",
+        ] {
+            assert_eq!(part[key], first[key], "{key}");
+        }
+        let rows = part["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), hi - lo);
+        for (row, id) in rows.iter().zip((lo..hi).rev()) {
+            assert_eq!(row["id"], format!("id-{id}"));
+            assert_eq!(row["download"], 15);
+            assert_eq!(row["seen"], 3_600_100);
+        }
+    }
+    let refreshed = pages.query(local, list(1, None), 0).unwrap();
+    assert_eq!(refreshed["total"], 24);
+    assert_eq!(refreshed["download"], 24 * 15 + 101);
+    assert_eq!(refreshed["extraUpload"], 17);
+}
+
+/// 日期、保留边界或筛选条件变化时不能沿用旧汇总。跨时连接只计窗口内的增量。
+#[test]
+fn paging_respects_window_filters_and_full_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut recorder = Recorder::default();
+    recorder.record(local, &sample(41, 10), 100);
+    recorder.record(local, &sample(27, 16), 3_600_100);
+    let pages = Pages::default();
+    let list = || Filter {
+        start: Some(0),
+        end: Some(7_200_000),
+        ..Default::default()
+    };
+    let first = pages.query(local, list(), 0).unwrap();
+    let next = || Filter {
+        snapshot: first["snapshot"].as_i64(),
+        page: 2,
+        ..list()
+    };
+    let recent = pages.query(local, next(), 3_600_000).unwrap();
+    assert_eq!(recent["total"], 27);
+    assert_eq!(recent["download"], 27 * 6);
+    assert_eq!(recent["rows"][0]["download"], 6);
+    let direct = pages
+        .query(
+            local,
+            Filter {
+                page: 1,
+                route: "direct".into(),
+                ..next()
+            },
+            3_600_000,
+        )
+        .unwrap();
+    assert_eq!(direct["total"], 14);
+    let old = pages
+        .query(
+            local,
+            Filter {
+                route: "direct".into(),
+                end: Some(3_600_000),
+                ..next()
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(old["total"], 21);
+    assert_eq!(old["rows"][0]["id"], "id-20");
+    assert_eq!(old["rows"][0]["download"], 10);
+    let flow = pages
+        .query(
+            local,
+            Filter {
+                flow: true,
+                page: 1,
+                ..next()
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(flow["total"], 41);
+    assert_eq!(flow["download"], 41 * 10 + 27 * 6);
+    let counts: i64 = flow["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["count"].as_i64().unwrap())
+        .sum();
+    assert_eq!(counts, 41);
+}
+
+/// 归属变更使末页消失时重算并收回到最后一页，避免展示空页或超出范围的页码。
+#[test]
+fn pagination_recovers_when_matches_disappear() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    Recorder::default().record(local, &sample(21, 10), 100);
+    let pages = Pages::default();
+    let direct = || Filter {
+        route: "direct".into(),
+        ..Default::default()
+    };
+    let first = pages.query(local, direct(), 0).unwrap();
+    assert_eq!(first["total"], 11);
+    open(local)
+        .unwrap()
+        .execute("UPDATE connections SET route='proxy' WHERE id='id-0'", [])
+        .unwrap();
+    let last = pages
+        .query(
+            local,
+            Filter {
+                page: 2,
+                snapshot: first["snapshot"].as_i64(),
+                ..direct()
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(last["total"], 10);
+    assert_eq!(last["page"], 1);
+    assert_eq!(last["rows"], first["rows"]);
 }
 
 /// 旧版按文件或产品生成了不同的标识。企业微信名称搜索须覆盖旧行，不触碰个人微信数据。

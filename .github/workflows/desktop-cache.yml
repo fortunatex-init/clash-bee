@@ -1,0 +1,65 @@
+name: Desktop dependency cache
+
+# 仅在 master 的 Rust 依赖发生变化时预热。普通提交和发布标签均不启动六端预热。
+on:
+  push:
+    branches: [master]
+    paths:
+      - src-tauri/Cargo.lock
+      - src-tauri/Cargo.toml
+      - src-tauri/service/Cargo.toml
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.dependencies.outputs.changed }}
+      dependencies: ${{ steps.dependencies.outputs.key }}
+    steps:
+      # 比较整个 push 前后的依赖，不能只比较最后一次提交。
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: dependencies
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: python3 .github/scripts/cargo_cache.py
+
+  warm:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.os == 'windows-11-arm' && 'stable-aarch64-pc-windows-msvc' || 'stable' }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-cache
+        id: debug
+        with:
+          dependencies: ${{ needs.plan.outputs.dependencies }}
+          profile: debug
+      # 与 Tauri CLI 使用相同的依赖特性。仅构建库，不嵌入前端、不打包或签名。
+      - name: Warm debug dependencies
+        if: steps.debug.outputs.cache-hit != 'true'
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --lib --features tauri/custom-protocol
+      - uses: ./.github/actions/rust-cache
+        id: release
+        with:
+          dependencies: ${{ needs.plan.outputs.dependencies }}
+          profile: release
+          restore-inputs: 'false'
+      - name: Warm release dependencies
+        if: steps.release.outputs.cache-hit != 'true'
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --lib --features tauri/custom-protocol --release

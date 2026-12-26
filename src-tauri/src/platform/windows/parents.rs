@@ -92,6 +92,34 @@ pub(super) fn image(pid: u32) -> Option<(String, u64)> {
     executable(&path).then_some((path, created))
 }
 
+/// 窗口和套接字共用父进程校验。PID 被复用或父子镜像相同时不推断宿主。
+fn verified_parent(path: &str, birth: u64, parent: &(String, u64)) -> Option<String> {
+    let (host, created) = parent;
+    (*created <= birth && !host.eq_ignore_ascii_case(path)).then(|| host.clone())
+}
+
+/// 只在本机识别期间保留窗口进程与已核实的直接宿主路径。
+pub(crate) struct WindowImage {
+    pub path: String,
+    pub host: Option<String>,
+}
+
+/// 一次枚举共用一份快照。相同解释器路径下不同 PID 可能由不同的宿主启动。
+pub(crate) fn window_images(ids: &[u32]) -> Vec<WindowImage> {
+    let parents = parent_ids();
+    let mut hosts = HashMap::new();
+    ids.iter()
+        .filter_map(|&pid| {
+            let (path, birth) = image(pid)?;
+            let host = parents.get(&pid).and_then(|&ppid| {
+                let parent = hosts.entry(ppid).or_insert_with(|| image(ppid)).as_ref()?;
+                verified_parent(&path, birth, parent)
+            });
+            Some(WindowImage { path, host })
+        })
+        .collect()
+}
+
 /// 同一个地址和端口可能由多个进程复用，遇到歧义就放弃父进程推断。
 #[derive(Default)]
 struct Owners(HashMap<(bool, SocketAddr), u32>);
@@ -193,8 +221,8 @@ pub(crate) fn lookup<'a>(rows: &[Probe<'a>]) -> HashMap<&'a str, String> {
             {
                 return None;
             }
-            let (parent, created) = images.entry(ppid).or_insert_with(|| image(ppid)).as_ref()?;
-            (*created <= birth && !parent.eq_ignore_ascii_case(r.path)).then(|| parent.clone())
+            let parent = images.entry(ppid).or_insert_with(|| image(ppid)).as_ref()?;
+            verified_parent(r.path, birth, parent)
         })();
         if let Some(path) = &host {
             out.insert(r.id, path.clone());
@@ -216,6 +244,18 @@ pub(crate) fn lookup<'a>(rows: &[Probe<'a>]) -> HashMap<&'a str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 已复用的父 PID 和同映像启动器不能接管解释器的应用身份。
+    #[test]
+    fn parent_must_predate_child_and_have_a_distinct_image() {
+        let host = (r"C:\app\editor.exe".to_owned(), 20);
+        assert_eq!(
+            verified_parent(r"C:\python.exe", 21, &host),
+            Some(host.0.clone())
+        );
+        assert_eq!(verified_parent(r"C:\python.exe", 19, &host), None);
+        assert_eq!(verified_parent(r"c:\APP\Editor.exe", 21, &host), None);
+    }
 
     /// 用不存在的 PID 构造快照，确保诊断不依赖打开内核进程或读取完整路径。
     #[test]

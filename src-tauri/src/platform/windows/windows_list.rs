@@ -27,7 +27,7 @@ fn owner(window: HWND) -> Option<u32> {
 }
 
 /// 松开准星时使用系统物理坐标，不用 WebView 的缩放比例推算跨屏坐标。
-pub(crate) fn pick() -> Option<String> {
+pub(crate) fn pick() -> Option<parents::WindowImage> {
     let mut point = POINT::default();
     // SAFETY: point 由本线程分配。只查找指针下的顶层窗口，不发送窗口消息。
     let root = unsafe {
@@ -35,8 +35,8 @@ pub(crate) fn pick() -> Option<String> {
         GetAncestor(WindowFromPoint(point), GA_ROOT)
     };
     let pid = owner(root)?;
-    let (path, _) = parents::image(pid)?;
-    (owner(root) == Some(pid)).then_some(path)
+    let image = parents::window_images(&[pid]).pop()?;
+    (owner(root) == Some(pid)).then_some(image)
 }
 
 /// 枚举回调只收集可见普通窗口的进程号，按前后顺序去重。
@@ -57,13 +57,11 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
 }
 
 /// 只有打开选择列表时读取应用，进程已退出或无权访问就跳过。
-pub(crate) fn visible() -> Vec<String> {
+pub(crate) fn visible() -> Vec<parents::WindowImage> {
     let mut ids = Vec::<u32>::new();
     // SAFETY: 参数在同步回调完成前保持有效，回调不会保留指针。
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(std::ptr::from_mut(&mut ids) as isize));
     }
-    ids.into_iter()
-        .filter_map(|pid| parents::image(pid).map(|p| p.0))
-        .collect()
+    parents::window_images(&ids)
 }

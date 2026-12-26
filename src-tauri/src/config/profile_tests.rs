@@ -82,10 +82,7 @@ fn import_uses_selected_route_before_first_download() {
     let id = online(&store);
     execute_in(
         &store,
-        Request::Schedule {
-            id,
-            minutes: Some(120),
-        },
+        serde_json::from_value(json!({"action":"updateProfile","id":id,"minutes":120})).unwrap(),
     )
     .unwrap();
     let target = |address: &str| download::Target::Import {
@@ -162,10 +159,8 @@ fn refresh_releases_lock_and_preserves_intervening_changes() {
             remember_connection(&store, &json!({"ports":null})).unwrap();
             execute_in(
                 &store,
-                Request::Schedule {
-                    id,
-                    minutes: Some(90),
-                },
+                serde_json::from_value(json!({"action":"updateProfile","id":id,"minutes":90}))
+                    .unwrap(),
             )
             .unwrap();
             execute_in(
@@ -204,11 +199,11 @@ fn rejects_stale_download_after_edit_address_change_or_deletion() {
                 "address" => {
                     execute_in(
                         &store,
-                        Request::UpdateAddress {
-                            id,
-                            original: address.into(),
-                            address: "https://example.test/new".into(),
-                        },
+                        serde_json::from_value(json!({
+                            "action":"updateProfile", "id":id, "original":address,
+                            "address":"https://example.test/new"
+                        }))
+                        .unwrap(),
                     )?;
                 }
                 _ => {

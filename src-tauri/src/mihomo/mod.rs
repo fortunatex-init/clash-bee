@@ -29,6 +29,9 @@ pub enum Operation {
     /// 内置或用户已保存站点的网页响应测量仅使用当前转发实例。
     #[serde(rename = "checkService")]
     CheckService { instance: Uuid, site: String },
+    /// 根据已保存的站点标识获取网站图标，不接受前端传入下载地址。
+    #[serde(rename = "serviceIcon")]
+    ServiceIcon { instance: Uuid, site: String },
     /// 每次仅在临时内核中测试一个已保存的节点，站点只接收设置中的 ID。
     #[serde(rename = "arenaTest")]
     ArenaTest {

@@ -8,7 +8,7 @@ export type { Language } from '@/types/globalConfig'
 export const language = ref<Language>(preferenceDefaults.language)
 
 /** 设备可能报告地区或脚本，例如 zh-Hant-TW。其他未支持的语言使用英文。 */
-export function resolveLanguage(device: string) {
+function resolveLanguage(device: string) {
   return /^zh(?:[-_]|$)/i.test(device) ? 'zh' : 'en'
 }
 

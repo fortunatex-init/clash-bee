@@ -25,10 +25,11 @@ export interface Runtime {
   ipv6: boolean | null
   tun: boolean | null
   ports: Record<string, number>
-  groups: Record<string, { now: string | null; all: string[] }>
+  /** fixed 只表示自动组手动固定的成员，当前实际出口仍以 now 为准。 */
+  groups: Record<string, { now: string | null; all: string[]; fixed?: string }>
 }
 /** 转发实例的运行状态。侧栏、概览、连接、日志和内核信息共用这一份快照。 */
-export type CoreState = 'idle' | 'running' | 'failed'
+type CoreState = 'idle' | 'running' | 'failed'
 interface Live {
   /** 当前转发实例只有 TUN 入口，关闭它会同时停止内核。 */
   tunOnly?: boolean
@@ -107,7 +108,7 @@ export const useTraffic = defineStore('traffic', () => {
       ? t('TUN 是唯一流量入口，关闭它会同时停止内核。', 'TUN is the only traffic entry point. Turning it off also stops the core.')
       : '',
   )
-  /** 首页按固定顺序展示已监听的入口。快照失效时不允许复制上一次的地址。 */
+  /** 首页和托盘共用实际监听顺序及有效端口，快照失效时不提供旧地址。 */
   const ports = computed(() => {
     const listeners = live.value?.ports
     if (!listeners || failure.value) return []

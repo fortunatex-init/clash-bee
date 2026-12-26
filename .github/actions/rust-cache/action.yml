@@ -1,15 +1,45 @@
 name: Cache desktop dependencies
 description: Reuse checked downloads and native Cargo dependencies across desktop jobs
 inputs:
+  dependencies:
+    description: Dependency key computed from the workspace manifests and Cargo.lock
+    required: true
   profile:
     description: Cargo target directory (debug or release)
     required: true
   restore-inputs:
-    description: Restore shared downloads only once when using two profiles in one job
+    description: Install the toolchain and fetch shared inputs only on the first profile
     default: 'true'
+outputs:
+  cache-hit:
+    description: Exact match for this compiler, profile and dependency set
+    value: ${{ steps.compiled.outputs.cache-hit }}
 runs:
   using: composite
   steps:
+    - name: Install Linux desktop dependencies
+      if: inputs.restore-inputs == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        extra=()
+        if [[ "${{ inputs.profile }}" == release ]]; then extra+=(libfuse2t64); fi
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential pkg-config curl wget file libssl-dev "${extra[@]}" \
+          libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+          librsvg2-dev libxdo-dev libx11-dev libxcb1-dev
+    - name: Prepare native Rust toolchain
+      if: inputs.restore-inputs == 'true'
+      shell: bash
+      run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+    - id: compiler
+      shell: bash
+      run: |
+        rustc -vV
+        host=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
+        test -n "$host"
+        echo "host=$host" >> "$GITHUB_OUTPUT"
+        echo "version=$(rustc -V | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
     # 缓存依赖归档和已固定摘要的构建输入，仍由 Cargo 和 build.rs 校验。
     - uses: actions/cache@v5
       if: inputs.restore-inputs == 'true'
@@ -21,22 +51,25 @@ runs:
           src-tauri/target/mihomo-*.gz
           src-tauri/target/country.mmdb
           src-tauri/target/geosite.dat
-        key: inputs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/build.rs') }}
+        key: inputs-${{ steps.compiler.outputs.host }}-${{ inputs.dependencies }}-${{ hashFiles('src-tauri/build.rs') }}
         restore-keys: |
-          inputs-${{ runner.os }}-${{ runner.arch }}-
-    - id: compiler
+          inputs-${{ steps.compiler.outputs.host }}-
+    # 仅限制下载范围。保留原生编译的默认目录，不向 build 或 test 传 --target。
+    - name: Fetch locked dependencies for the native target
+      if: inputs.restore-inputs == 'true'
       shell: bash
-      run: echo "version=$(rustc -V | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
-    # 分离调试和发布依赖。排除项目自身的构建输出，不缓存安装包、服务密钥或签名。
-    - uses: actions/cache@v5
+      run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target "${{ steps.compiler.outputs.host }}"
+    # 逐项匹配，避免归档整个父目录时连同排除项一起打包。兼容 deps 和 build/<包名> 两种布局。
+    - id: compiled
+      uses: actions/cache@v5
       with:
         path: |
-          src-tauri/target/${{ inputs.profile }}/deps
-          src-tauri/target/${{ inputs.profile }}/.fingerprint
-          src-tauri/target/${{ inputs.profile }}/build
+          src-tauri/target/${{ inputs.profile }}/deps/*
+          src-tauri/target/${{ inputs.profile }}/.fingerprint/*
+          src-tauri/target/${{ inputs.profile }}/build/*
           !src-tauri/target/${{ inputs.profile }}/deps/*clash_bee*
           !src-tauri/target/${{ inputs.profile }}/.fingerprint/clash-bee-*
-          !src-tauri/target/${{ inputs.profile }}/build/clash-bee-*
-        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          !src-tauri/target/${{ inputs.profile }}/build/clash-bee*
+        key: cargo-${{ steps.compiler.outputs.host }}-${{ inputs.profile }}-${{ steps.compiler.outputs.version }}-${{ inputs.dependencies }}
         restore-keys: |
-          cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ steps.compiler.outputs.version }}-
+          cargo-${{ steps.compiler.outputs.host }}-${{ inputs.profile }}-${{ steps.compiler.outputs.version }}-

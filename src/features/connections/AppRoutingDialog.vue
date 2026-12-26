@@ -261,6 +261,7 @@ h3 { margin-bottom: 9px; font-size: 13px; font-weight: 600; }
   gap: 7px;
   min-height: 85px;
   max-height: 223px;
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
   overscroll-behavior: contain;

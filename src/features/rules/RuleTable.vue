@@ -10,10 +10,13 @@ import { sourceLabel, type CollectionRow } from '@/features/collections/model'
 import { useRuleDrag } from '@/features/collections/useRuleDrag'
 import { bytes } from '@/features/traffic/store'
 import { useRuleStats } from './useRuleStats'
+import type { RunningRule } from './runtime'
 
 const props = defineProps<{
   section: Section
   rows: CollectionRow[]
+  /** 以稳定行标识读取本次运行状态，筛选和翻页不改变关联。 */
+  runningRules: ReadonlyMap<string, RunningRule>
   current: string
   dirty: boolean
   busy: boolean
@@ -38,7 +41,7 @@ const visible = computed(() => props.rows.filter(row => {
     ? row.item.source !== 'cloud' : !!row.order
   if (!match || !keyword.value) return match
   const fields = row.rule
-    ? [row.rule.type, row.rule.match ? t('其余流量') : row.rule.pattern, row.rule.policy]
+    ? [row.rule.type, row.rule.match ? t('其余流量') : row.rule.pattern, row.rule.policy, props.runningRules.get(row.item.id)?.index]
     : [row.title, row.subtitle]
   return fields.join(' ').toLowerCase().includes(keyword.value)
 }))
@@ -50,6 +53,7 @@ const entries = computed(() => visible.value.slice(start.value, end.value).map(r
   const { rule } = row
   return {
     row,
+    running: props.runningRules.get(row.item.id),
     title: rule?.match ? t('其余流量') : row.title,
     type: rule?.type.trim(),
     policy: rule?.policy.trim(),
@@ -84,9 +88,11 @@ watch([page, keyword, filter, pageSize, () => props.rows], () => {
 watch(() => props.rows, cancel)
 
 /** 按稳定 ID 翻页，仅从模拟或冲突检查主动定位时点亮目标行。 */
-async function reveal(id: string, highlight = false) {
+async function reveal(id: string, highlight = false, keepFilters = false) {
   await nextTick()
   if (!visible.value.some(row => row.item.id === id)) {
+    // 保存后不再匹配当前筛选条件时，保持用户的检索范围。
+    if (keepFilters) return
     filter.value = query.value = ''
     await nextTick()
   }
@@ -109,8 +115,8 @@ async function reveal(id: string, highlight = false) {
 function usage(order: number) {
   const snapshot = stats.value
   const value = snapshot?.rows[order - 1]
-  if (value === null) return t('无法唯一确定命中规则', 'Ambiguous rule identity')
-  if (!snapshot || !value) return failed.value ? t('读取失败', 'Unavailable') : '…'
+  if (value === null) return t('历史命中无法归到单条规则', 'Past hits cannot be attributed to a single rule.')
+  if (!snapshot || !value) return failed.value ? t('历史统计读取失败', 'History unavailable') : t('正在读取历史统计…', 'Loading history…')
   return t('近 ' + snapshot.days + ' 天', 'Last ' + snapshot.days + ' days') +
     '　' + value[0].toLocaleString() + t(' 次', ' hits') + ' · ' + bytes(value[1])
 }
@@ -132,7 +138,7 @@ defineExpose({ reveal, usage })
         <option value="local">{{ t('本地更改', 'Local changes') }}</option>
         <option value="deleted">{{ t('已删除', 'Deleted') }}</option>
       </select>
-      <Button :disabled="busy" :title="addTitle" :aria-label="addTitle" @click="emit('add')"><Plus /><span>{{ addTitle }}</span></Button>
+      <Button :disabled="busy" :aria-haspopup="main ? 'dialog' : undefined" :title="addTitle" :aria-label="addTitle" @click="emit('add')"><Plus /><span>{{ addTitle }}</span></Button>
     </div>
     <div class="grid-row columns">
       <span>{{ t('顺序') }}</span>
@@ -146,16 +152,26 @@ defineExpose({ reveal, usage })
     </div>
     <div class="records" ref="list" @pointermove="drag && drag.pointer === $event.pointerId && (drag.y = $event.clientY)"
       @pointerup="drop" @pointercancel="cancel" @lostpointercapture="cancel">
-      <div v-for="{ row, title, type, policy, source, stat } in entries" :key="row.item.id"
-        class="record" :class="{ chosen: current === row.item.id, deleted: !row.order, dragging: drag?.id === row.item.id }">
+      <div v-for="{ row, title, type, policy, source, stat, running } in entries" :key="row.item.id"
+        class="record" :class="{ chosen: current === row.item.id, deleted: !row.order, paused: running?.extra?.disabled, dragging: drag?.id === row.item.id }">
         <span v-if="main && row.order" class="grip" :class="{ sortable }" aria-hidden="true"
           :title="sortable ? t('拖动排序', 'Drag to reorder') : t('保存并清空筛选后可拖动', 'Save and clear filters to reorder')"
           @pointerdown="beginDrag($event, row.item.id)"><GripVertical :size="15" /></span>
         <button class="grid-row" type="button" :disabled="busy" :aria-current="row.item.id === current || undefined"
+          :aria-haspopup="main ? 'dialog' : undefined"
           :title="title + ' · ' + row.subtitle + ' · ' + source" @click="emit('choose', row)">
-          <span class="order">{{ row.order ? String(row.order).padStart(2, '0') : '—' }}</span>
+          <span class="order">
+            <i v-if="running" :title="running.extra?.disabled ? t('已临时禁用', 'Temporarily disabled') : t('已启用', 'Enabled')" />
+            {{ row.order ? String(row.order).padStart(2, '0') : '—' }}
+          </span>
           <span v-if="main" class="kind">{{ type }}</span>
-          <span><strong>{{ title }}</strong><small class="secondary">{{ type }}{{ type ? ' · ' : '' }}{{ source }}</small></span>
+          <span>
+            <strong>{{ title }}</strong>
+            <small v-if="running?.extra?.disabled" class="paused-text">
+              {{ t('已临时禁用', 'Temporarily disabled') }}<span> · {{ type }}</span>
+            </small>
+            <small v-else class="secondary">{{ type }}{{ type ? ' · ' : '' }}{{ source }}</small>
+          </span>
           <span v-if="main" class="policy" :class="{ bypass: policy === 'DIRECT', reject: policy?.startsWith('REJECT') }">{{ policy }}</span>
           <span v-else>{{ row.subtitle }}</span>
           <span class="source" :class="{ local: row.item.source !== 'cloud' }">
