@@ -7,7 +7,10 @@ const INVALID: &str = "内核接口参数无效";
 fn verify_instance(call: &api::Call, identity: uuid::Uuid) -> Result<()> {
     let supplied = call.args.get("instance");
     if (matches!(call.op.as_str(), "closeConnection" | "closeConnections")
-        || (call.op == "connections" && supplied.is_some()))
+        || (matches!(
+            call.op.as_str(),
+            "connections" | "proxy" | "dns" | "configs" | "version"
+        ) && supplied.is_some()))
         && supplied.and_then(Value::as_str) != Some(identity.to_string().as_str())
     {
         return Err("内核实例已切换，请重试".into());
@@ -17,9 +20,14 @@ fn verify_instance(call: &api::Call, identity: uuid::Uuid) -> Result<()> {
 
 /// 查询或执行受限操作。复制当前实例的访问句柄，耗时操作不持有全局锁。
 pub(crate) fn request(call: api::Call) -> Result<Value> {
+    query(call, true)
+}
+
+/// 选点前只取连接 ID，跳过应用识别和规则标注。
+fn query(call: api::Call, annotate: bool) -> Result<Value> {
     let config = call.op == "configs";
     // 归属解析只在交互用户的客户端运行，服务端不访问应用文件。
-    let connections = call.op == "connections" && call.args.get("instance").is_some();
+    let connections = annotate && call.op == "connections" && call.args.get("instance").is_some();
     let (identity, debug, hits, run) = {
         let mut state = STATE.lock().map_err(|_| "内核管理暂时不可用")?;
         check(&mut state);
@@ -55,6 +63,107 @@ pub(crate) fn request(call: api::Call) -> Result<Value> {
     if connections {
         crate::mihomo::applications::attach(&mut result);
         hits.annotate(&mut result);
+    }
+    Ok(result)
+}
+
+/// 只保留切换前的 ID。所有出口（含直连）一视同仁，绝不在切换后调用全断接口。
+fn connection_ids(snapshot: &Value) -> Vec<String> {
+    snapshot["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            row["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// 清理失败不能回滚已经成功的选点，也不能重试为全断。日志不包含节点或连接信息。
+fn warn_disconnect() {
+    crate::journal::client(
+        "warn",
+        "未能完整断开切换前的连接",
+        "Could not close all previous connections",
+    );
+}
+
+/// 在配置写锁内核对切换前后的实际选择。离线、重复选择和失败操作均保留原连接。
+pub(crate) fn on_switch<T>(
+    target: Option<(String, String)>,
+    apply: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let Some((group, choice)) = target else {
+        return apply();
+    };
+    let instance = STATE
+        .lock()
+        .ok()
+        .and_then(|state| state.active.as_ref().map(|a| a.identity));
+    let Some(instance) = instance else {
+        return apply();
+    };
+    let current = || {
+        request(api::Call {
+            op: "proxy".into(),
+            args: json!({"instance": instance, "name": group}),
+        })
+        .and_then(|v| {
+            v["now"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| INVALID.into())
+        })
+    };
+    let before = current().and_then(|old| {
+        if old == choice {
+            return Ok(Vec::new());
+        }
+        query(
+            api::Call {
+                op: "connections".into(),
+                args: json!({"instance": instance}),
+            },
+            false,
+        )
+        .map(|v| connection_ids(&v))
+    });
+    let result = apply()?;
+    let ids = match before {
+        Ok(ids) if ids.is_empty() => return Ok(result),
+        Ok(ids) if current().is_ok_and(|now| now == choice) => ids,
+        _ => {
+            warn_disconnect();
+            return Ok(result);
+        }
+    };
+    // 每次关闭都校验实例，复用普通内核与 Windows 服务已有接口，不阻塞下一次操作。
+    if std::thread::Builder::new()
+        .name("close-old-connections".into())
+        .spawn(move || {
+            let mut failed = false;
+            for id in ids {
+                if let Err(error) = request(api::Call {
+                    op: "closeConnection".into(),
+                    args: json!({"instance": instance, "id": id}),
+                }) {
+                    if matches!(error.as_str(), "内核实例已切换，请重试" | "内核未启动")
+                    {
+                        return;
+                    }
+                    failed = true;
+                }
+            }
+            if failed {
+                warn_disconnect();
+            }
+        })
+        .is_err()
+    {
+        warn_disconnect();
     }
     Ok(result)
 }
@@ -146,7 +255,22 @@ pub(crate) fn configure(call: &api::Call, load: impl FnOnce() -> Result<Plan>) -
             next.debug = call.args["enabled"].as_bool().ok_or(INVALID)?;
             set(Ok(next), true)?;
         }
-        "patchConfigs" => set(Ok(patched(&current, &call.args["changes"])?), false)?,
+        "patchConfigs" => {
+            let changes = &call.args["changes"];
+            let next = patched(&current, changes)?;
+            // 临时 info 不写入 Plan。用户主动选回原级别时，即便方案相同也要立即结束接管。
+            if changes.get("log-level").is_some() && current == next {
+                let mut state = STATE.lock().map_err(|_| "内核管理暂时不可用")?;
+                let active = state
+                    .active
+                    .as_mut()
+                    .filter(|a| a.plan == current)
+                    .ok_or(INVALID)?;
+                active.restore_logs()?;
+            } else {
+                set(Ok(next), false)?;
+            }
+        }
         _ => return Err(INVALID.into()),
     }
     Ok(Value::Null)
@@ -155,16 +279,40 @@ pub(crate) fn configure(call: &api::Call, load: impl FnOnce() -> Result<Plan>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 不按组名或出口裁剪，切换后才出现的 ID 无法进入清理清单。
+    #[test]
+    fn snapshot_includes_all_previous_routes() {
+        let mut snapshot = json!({"connections":[
+            {"id":"a","chains":["DIRECT"]},
+            {"id":"b","chains":["node","other"]},
+            {"id":"c"}, {"id":""}, {}
+        ]});
+        let ids = connection_ids(&snapshot);
+        snapshot["connections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"new"}));
+        assert_eq!(ids, ["a", "b", "c"]);
+    }
+
     /// 防止旧实例的确认窗口断开新实例中的连接。
     #[test]
     fn require_identity_before_disconnect() {
         let id = uuid::Uuid::new_v4();
-        for op in ["connections", "closeConnection", "closeConnections"] {
+        for op in [
+            "connections",
+            "proxy",
+            "closeConnection",
+            "closeConnections",
+        ] {
             let mut call = api::Call {
                 op: op.into(),
                 args: json!({}),
             };
-            assert_eq!(verify_instance(&call, id).is_ok(), op == "connections");
+            assert_eq!(
+                verify_instance(&call, id).is_ok(),
+                matches!(op, "connections" | "proxy")
+            );
             call.args["instance"] = json!(id);
             assert!(verify_instance(&call, id).is_ok());
             assert!(verify_instance(&call, uuid::Uuid::new_v4()).is_err());

@@ -10,6 +10,18 @@ export const builtins: Record<string, string> = {
   COMPATIBLE: '兼容',
 }
 
+/** 稳定分区，保留收藏与未收藏两部分各自的排序，不改变策略组的原始优先级。 */
+export function splitFavorites(names: readonly string[], favorites: ReadonlySet<string>) {
+  const pinned: string[] = []
+  if (!favorites.size) return { pinned, rest: names }
+  const rest: string[] = []
+  for (const name of names) {
+    if (favorites.has(name)) pinned.push(name)
+    else rest.push(name)
+  }
+  return { pinned, rest }
+}
+
 /** 静态配置顺序不变。追加同一订阅的动态节点时按完整名称去重，重名项优先保留订阅中声明的节点。 */
 export function mergeNodes(
   nodes: readonly ProxyNode[],
@@ -39,12 +51,38 @@ export function mergeNodes(
       node !== live &&
       !live.provider &&
       !node.provider &&
-      (live.delay != null || live.alive != null)
+      (live.delay != null || live.alive != null || live.tested != null)
     ) {
-      indexed.set(live.name, { ...node, alive: live.alive, delay: live.delay })
+      indexed.set(live.name, { ...node, alive: live.alive, delay: live.delay, tested: live.tested })
     }
   }
   return indexed
+}
+
+/** 沿内核确认的选择逐层查找出口。保留直接所属组，以便读取该组自己的测速结果。 */
+export function resolveGroupExit(
+  root: string,
+  groups: ReadonlyMap<string, ProxyGroup>,
+  chosen: (group: ProxyGroup) => string | null,
+) {
+  let group = groups.get(root)
+  const seen = new Set<string>()
+  while (group && !seen.has(group.name)) {
+    seen.add(group.name)
+    if (group.type === 'load-balance' || group.type === 'relay') return
+    const name = chosen(group)
+    if (!name) return
+    if (!groups.has(name)) return { owner: group, name }
+    group = groups.get(name)
+  }
+}
+
+/** 使用同一出口较新的样本。最新探测失败时不能回退到之前的成功值。 */
+export function exitLatency(probe: ProxyNode | undefined, manual: number | null | undefined, tested?: number) {
+  if (manual !== undefined && tested != null && (!probe?.tested || tested >= probe.tested))
+    return { value: manual, manual: true }
+  const value = probe?.alive === false ? null : probe?.delay ?? (probe?.tested ? null : undefined)
+  return { value, manual: false }
 }
 
 /** 递归收集本组和被引用组的实际节点，跳过内置动作、未加载成员、重复引用和循环。 */

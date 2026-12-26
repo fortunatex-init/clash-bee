@@ -1,6 +1,6 @@
 /* 仅编辑器内使用这些控件规则，避免干扰节点选择与分流规则表格。 */
 .collection-launch,
-.collection-dialog :where(.ce-btn, .ce-icon, .ce-badge) {
+.ce-host :where(.ce-btn, .ce-icon, .ce-badge) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -42,7 +42,7 @@
   line-height: 1.5;
   box-shadow: 0 24px 80px #09133233;
 }
-.dark .collection-dialog {
+.dark .ce-host {
   --ce-danger: #ff92a7;
 }
 .collection-dialog::backdrop {
@@ -54,25 +54,25 @@
   height: 100%;
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
-.collection-dialog :where(.ce-row, .ce-check, .ce-position) {
+.ce-host :where(.ce-row, .ce-check, .ce-position) {
   display: flex;
   align-items: center;
   gap: 9px;
 }
-.collection-dialog .ce-grow {
+.ce-host .ce-grow {
   flex: 1;
   min-width: 0;
 }
-.collection-dialog .ce-cut {
+.ce-host .ce-cut {
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
 }
-.collection-dialog .ce-muted {
+.ce-host .ce-muted {
   color: var(--quiet);
   font-size: 12px;
 }
-.collection-dialog .ce-center {
+.ce-host .ce-center {
   display: grid;
   height: 100%;
   place-items: center;
@@ -94,7 +94,7 @@
   grid-template-columns: clamp(280px, 32%, 336px) minmax(0, 1fr);
   min-height: 0;
 }
-.collection-dialog .ce-rail {
+.ce-host .ce-rail {
   min-height: 0;
   padding: 16px 10px 16px 13px;
   border-right: 1px solid var(--line);
@@ -103,19 +103,19 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
-.collection-dialog .ce-rail > :first-child {
+.ce-host .ce-rail > :first-child {
   margin-inline: 5px;
 }
-.collection-dialog .ce-rail > :last-child {
+.ce-host .ce-rail > :last-child {
   margin-inline: 5px;
 }
-.collection-dialog .ce-tabs {
+.ce-host .ce-tabs {
   display: flex;
   padding: 3px;
   background: var(--subtle);
   border-radius: 10px;
 }
-.collection-dialog .ce-tabs button {
+.ce-host .ce-tabs button {
   flex: 1;
   font-size: 13px;
   min-width: 0;
@@ -125,41 +125,41 @@
   border-radius: 8px;
   color: var(--body);
 }
-.collection-dialog .ce-tabs button[aria-pressed='true'] {
+.ce-host .ce-tabs button[aria-pressed='true'] {
   background: var(--card);
   color: var(--brand);
   box-shadow: var(--shadow);
   font-weight: 600;
 }
-.collection-dialog .ce-content {
+.ce-host .ce-content {
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--back);
 }
-.collection-dialog .ce-scroll {
+.ce-host .ce-scroll {
   overflow-y: auto;
   scrollbar-width: thin;
   min-height: 0;
   padding: 0 24px 22px;
   flex: 1;
 }
-.collection-dialog .ce-heading {
+.ce-host .ce-heading {
   padding: 17px 24px;
   min-height: 65px;
 }
-.collection-dialog .ce-heading strong {
+.ce-host .ce-heading strong {
   font-size: 15px;
 }
-.collection-dialog .ce-badge {
+.ce-host .ce-badge {
   background: var(--tint);
   color: var(--brand);
   font-size: 12px;
   min-height: 26px;
   padding: 4px 9px;
 }
-.collection-dialog .ce-grid {
+.ce-host .ce-grid {
   border: 1px solid var(--line);
   border-radius: 15px;
   padding: 18px;
@@ -169,72 +169,72 @@
   gap: 15px;
   box-shadow: var(--shadow);
 }
-.collection-dialog .ce-grid > * {
+.ce-host .ce-grid > * {
   min-width: 0;
 }
-.collection-dialog .ce-wide {
+.ce-host .ce-wide {
   grid-column: 1 / -1;
 }
-.collection-dialog .ce-footer {
+.ce-host .ce-footer {
   padding: 15px 24px;
   border-top: 1px solid var(--line);
   background: var(--card);
 }
-.collection-dialog .ce-status {
+.ce-host .ce-status {
   color: var(--quiet);
   font-size: 12px;
   padding: 11px 20px;
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
-.collection-dialog .ce-btn {
+.ce-host .ce-btn {
   background: var(--card);
   border: 1px solid var(--line);
   color: var(--body);
 }
-.collection-dialog .ce-icon {
+.ce-host .ce-icon {
   padding: 0;
   color: var(--quiet);
   width: 29px;
   height: 29px;
   min-height: 0;
 }
-.collection-dialog :is(.ce-btn, .ce-icon):enabled:hover {
+.ce-host :is(.ce-btn, .ce-icon):enabled:hover {
   background: var(--tint);
   color: var(--brand);
 }
-.collection-dialog .ce-accent {
+.ce-host .ce-accent {
   color: var(--card);
   background: var(--brand);
   border-color: transparent;
 }
-.collection-dialog .ce-accent:enabled:hover {
+.ce-host .ce-accent:enabled:hover {
   color: var(--card);
   background: var(--brand);
   filter: brightness(0.93);
 }
-.collection-dialog .ce-danger {
+.ce-host .ce-danger {
   color: var(--ce-danger);
 }
-.collection-dialog .ce-danger:enabled:hover {
+.ce-host .ce-danger:enabled:hover {
   color: var(--ce-danger);
   background: color-mix(in srgb, var(--ce-danger) 9%, var(--card));
 }
-.collection-dialog button:disabled {
+.ce-host :where(.ce-rail, .ce-content) button:disabled {
   opacity: 0.48;
   cursor: not-allowed;
 }
-.collection-dialog label {
+.ce-host :where(.ce-rail, .ce-content) label {
   color: var(--body);
   font-weight: 500;
   font-size: 12.5px;
 }
-.collection-dialog .ce-grid > label {
+.ce-host .ce-grid > label {
   display: grid;
   gap: 6px;
   align-content: start;
 }
-.collection-dialog :where(input:not([type='checkbox']), textarea, select) {
+.ce-host :where(.ce-rail, .ce-content) :where(input:not([type='checkbox']), textarea, select) {
   width: 100%;
   min-width: 0;
   min-height: 35px;
@@ -247,43 +247,43 @@
   font-weight: 400;
   font-size: 13px;
 }
-.collection-dialog textarea {
+.ce-host :where(.ce-rail, .ce-content) textarea {
   resize: vertical;
 }
-.collection-dialog .ce-code {
+.ce-host .ce-code {
   font:
     13px/1.6 Consolas,
     monospace;
 }
-.collection-dialog .ce-position {
+.ce-host .ce-position {
   margin-bottom: 12px;
 }
-.collection-dialog .ce-position input {
+.ce-host .ce-position input {
   width: 92px;
 }
-.collection-dialog input[type='checkbox'] {
+.ce-host :where(.ce-rail, .ce-content) input[type='checkbox'] {
   accent-color: var(--brand);
 }
-.collection-dialog :where(input, textarea, select):focus-visible {
+.ce-host :where(.ce-rail, .ce-content) :where(input, textarea, select):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--brand) 55%, transparent);
   outline-offset: 1px;
 }
-.collection-dialog summary {
+.ce-host :where(.ce-rail, .ce-content) summary {
   cursor: pointer;
   font-weight: 550;
   color: var(--body);
 }
-.collection-dialog details {
+.ce-host :where(.ce-rail, .ce-content) details {
   border-top: 1px solid var(--line);
   padding-top: 14px;
 }
-.collection-dialog details[open] summary {
+.ce-host :where(.ce-rail, .ce-content) details[open] summary {
   margin-bottom: 10px;
 }
-.collection-dialog details .ce-muted {
+.ce-host :where(.ce-rail, .ce-content) details .ce-muted {
   margin-bottom: 12px;
 }
-.collection-dialog .ce-confirm {
+.ce-host .ce-confirm {
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -291,7 +291,7 @@
   display: grid;
   place-items: center;
 }
-.collection-dialog .ce-confirm > div {
+.ce-host .ce-confirm > div {
   width: min(400px, 85%);
   padding: 22px;
   background: var(--card);
@@ -299,7 +299,7 @@
   box-shadow: var(--shadow);
   border-radius: 16px;
 }
-.collection-dialog .ce-confirm .ce-row {
+.ce-host .ce-confirm .ce-row {
   justify-content: flex-end;
   margin-top: 20px;
 }

@@ -11,11 +11,15 @@ export function useRuntimeNodes(
   runtime: ComputedRef<Runtime | undefined>,
 ) {
   const traffic = useTraffic()
+  const panelVisible = ref(false)
   const snapshot = shallowRef<RuntimeNodes>()
   const nodeError = ref('')
   const hasProviders = computed(
     () => !!(profile.value?.hasProviders || profile.value?.groups.some((g) => g.use?.length)),
   )
+  // 静态订阅只在展开的列表含策略组卡片时读取探测记录，复用集合轮询和实例校验。
+  const groupCardsVisible = ref(false)
+  const needsSnapshot = computed(() => hasProviders.value || groupCardsVisible.value)
   let generation = 0
   let timer: number | undefined
   let disposed = false
@@ -25,8 +29,8 @@ export function useRuntimeNodes(
     const id = profile.value?.id
     const token = ++generation
     window.clearTimeout(timer)
-    if (disposed || !id || !traffic.on || !hasProviders.value || !runtime.value) return
-    if (document.hidden) return
+    if (disposed || !id || !traffic.on || !needsSnapshot.value || !runtime.value) return
+    if (document.hidden && !panelVisible.value) return
     try {
       const result = await client<RuntimeNodes>({
         action: 'runtimeNodes',
@@ -56,10 +60,13 @@ export function useRuntimeNodes(
     snapshot.value = undefined
     if (!disposed) void refreshNodes()
   }
-  watch([profile, () => traffic.on, () => runtime.value?.id, () => runtime.value?.instance], reset, {
+  watch([profile, needsSnapshot, () => traffic.on, () => runtime.value?.id, () => runtime.value?.instance], reset, {
     immediate: true,
   })
-  // 隐藏时暂停节点轮询，窗口恢复可见后按已有版本增量刷新。
+  // 主窗口隐藏时，托盘面板也需要动态节点。两者共用计时器和版本。
+  watch(panelVisible, () => {
+    if (document.hidden) void refreshNodes()
+  })
   document.addEventListener('visibilitychange', refreshNodes)
   onScopeDispose(() => {
     document.removeEventListener('visibilitychange', refreshNodes)
@@ -67,12 +74,26 @@ export function useRuntimeNodes(
     reset()
   })
 
-  const runningNodes = computed(() =>
+  const live = computed(() =>
     snapshot.value?.id === profile.value?.id && runtime.value ? snapshot.value : undefined,
   )
+  // 静态节点的探测信息只用于组卡片，不能因展开、收起卡片重置批量测速或手测缓存。
+  const runningNodes = computed(() => hasProviders.value ? live.value : undefined)
   const nodeMap = computed(() =>
     mergeNodes(profile.value?.nodes ?? [], runningNodes.value?.nodes ?? [], profile.value?.groups ?? []),
   )
+  const groupProbes = computed(() => hasProviders.value
+    ? nodeMap.value
+    : new Map(live.value?.nodes?.map(node => [node.name, node])))
+
+  /** 同名节点仅信任按该组来源解析的探测。组切换早于下一次探测快照时等待新记录。 */
+  function groupProbe(group: string, name: string) {
+    if (live.value?.additional && Object.hasOwn(live.value.additional, name)) {
+      const probe = live.value.groups?.[group]?.probe
+      return probe?.name === name ? probe : undefined
+    }
+    return groupProbes.value.get(name)
+  }
   const nodes = computed(() => [...nodeMap.value.values()])
   /** 非活动订阅没有运行时数据，只能展示自身的静态节点数。 */
   function nodeCount(item: Subscription) {
@@ -94,6 +115,9 @@ export function useRuntimeNodes(
   })
 
   return {
+    panelVisible,
+    groupCardsVisible,
+    groupProbe,
     nodes,
     nodeMap,
     nodeCount,

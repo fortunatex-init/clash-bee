@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
-import { ref, computed } from 'vue'
+import { ref, computed, nextTick } from 'vue'
 import {
   CloudDownload,
   Info,
@@ -15,6 +15,8 @@ import {
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { useSubscriptionStore } from './store'
+import type { UpdateRoute } from '@/types/subscription'
+import UpdateRoutePicker from './UpdateRoutePicker.vue'
 
 defineProps<{ compact?: boolean }>()
 const modes = [
@@ -25,10 +27,22 @@ const modes = [
 type Mode = (typeof modes)[number]['id']
 const mode = ref<Mode>('link')
 const store = useSubscriptionStore()
+/** 仅根据订阅类型提示重复导入的影响，无需将已保存的链接解密到界面。 */
+const showImportWarning = computed(() =>
+  mode.value !== 'file' && (
+    store.profiles.some((item) => item.source === 'url') ||
+    store.unavailableProfiles.some((item) => item.source === 'url')
+  ),
+)
 const dialog = ref<HTMLDialogElement>()
+/** 保存成功但未切换时保留操作说明，避免误报链接错误或重复提交。 */
+const needsInbound = ref(false)
+const confirmImport = ref<HTMLButtonElement>()
 const addressInput = ref<HTMLInputElement>()
 const picker = ref<HTMLInputElement>()
 const name = ref('')
+/** 只在本次导入窗口中共享网络选择，本地文件不提交该字段。 */
+const route = ref<UpdateRoute>('direct')
 const error = ref('')
 const chosen = ref<File>()
 const decoded = ref('')
@@ -53,8 +67,10 @@ function resetSource(next: Mode) {
 
 /** 关闭后不保留任何表单内容。 */
 function closeForm() {
+  needsInbound.value = false
   resetSource('link')
   name.value = ''
+  route.value = 'direct'
 }
 
 /** 只接受订阅 URL，不执行二维码中可能携带的其他协议。 */
@@ -111,7 +127,7 @@ async function selectFile(file?: File) {
 
 /** 仅处理用户在二维码页主动粘贴的图片，不读取系统剪贴板的其他内容。 */
 function paste(event: ClipboardEvent) {
-  if (mode.value !== 'qr') return
+  if (needsInbound.value || mode.value !== 'qr') return
   const file = event.clipboardData?.files[0]
   if (file?.type.startsWith('image/')) {
     event.preventDefault()
@@ -124,12 +140,13 @@ async function submit() {
   if (pending.value) return
   error.value = ''
   try {
+    let result
     if (mode.value === 'file') {
       if (!chosen.value) {
         error.value = t('请选择 YAML 文件')
         return
       }
-      await store.importSubscription({
+      result = await store.importSubscription({
         action: 'importFile',
         content: await chosen.value.text(),
         name: name.value.trim() || sourceName.value || t('本地配置'),
@@ -146,9 +163,20 @@ async function submit() {
         addressInput.value?.focus()
         return
       }
-      await store.importSubscription({ action: 'import', address, name: name.value.trim() })
+      result = await store.importSubscription({
+        action: 'import',
+        address,
+        name: name.value.trim(),
+        route: route.value,
+      })
     }
-    dialog.value?.close()
+    if (result === 'needsInbound') {
+      needsInbound.value = true
+      await nextTick()
+      confirmImport.value?.focus()
+    } else {
+      dialog.value?.close()
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : t('订阅导入失败')
   }
@@ -170,12 +198,27 @@ async function submit() {
     ref="dialog"
     class="import-dialog"
     aria-labelledby="import-title"
-    aria-describedby="import-tip"
+    :aria-describedby="needsInbound ? 'import-result' : showImportWarning ? 'import-tip import-warning' : 'import-tip'"
     @paste="paste"
     @close="closeForm"
     @cancel="store.busy && $event.preventDefault()"
   >
-    <form method="dialog" novalidate autocomplete="off" @submit.prevent="submit">
+    <form v-if="needsInbound" method="dialog">
+      <div class="import-title">
+        <span class="cloudbox"><CircleCheck :size="23" /></span>
+        <h2 id="import-title">{{ t('订阅已导入，当前连接保持不变', 'Imported without switching profiles') }}</h2>
+      </div>
+      <p id="import-result" role="status">
+        {{ t(
+          '新订阅未配置代理端口，也未启用 TUN。请先停止内核，切换到新订阅，再到「普通设置」配置代理端口或启用 TUN，然后重新连接。',
+          'The new profile has no proxy port or TUN enabled. Stop the core, switch to the new profile, then configure a proxy port or enable TUN in General settings before reconnecting.',
+        ) }}
+      </p>
+      <div class="import-actions">
+        <button ref="confirmImport" type="submit" class="import-submit">{{ t('知道了', 'Got it') }}</button>
+      </div>
+    </form>
+    <form v-else method="dialog" novalidate autocomplete="off" @submit.prevent="submit">
       <div class="import-title">
         <span class="cloudbox"><CloudDownload :size="23" /></span>
         <h2 id="import-title">{{ t('导入订阅') }}</h2>
@@ -227,7 +270,8 @@ async function submit() {
           :accept="mode === 'qr' ? 'image/*' : '.yml,.yaml'"
           @change="selectFile(picker?.files?.[0])"
         />
-        <button class="file-picker" type="button" :disabled="pending" @click="picker?.click()">
+        <button class="file-picker" type="button" :disabled="pending" @click="picker?.click()"
+          :class="{ scanning, recognized: mode === 'qr' && chosen }">
           <CircleCheck v-if="chosen" :size="26" /><ImagePlus
             v-else-if="mode === 'qr'"
             :size="26"
@@ -266,12 +310,24 @@ async function submit() {
           "
         />
       </div>
+      <UpdateRoutePicker
+        v-if="mode !== 'file'"
+        v-model="route"
+        :disabled="pending"
+        @update:model-value="error = ''"
+      />
       <p id="import-tip">
         <Info :size="15" />{{
           mode === 'file'
             ? t('仅导入本地副本，原文件保持不变。')
             : t('使用 Clash.Meta 客户端标识请求 YAML 配置。')
         }}
+      </p>
+      <p v-if="showImportWarning" id="import-warning">
+        {{ t(
+          '重复导入同一链接会覆盖已有订阅的原文、名称和更新方式，并尝试切换到该订阅。',
+          'Importing the same link again replaces its contents, name and update route, then attempts to activate it.',
+        ) }}
       </p>
       <div class="import-actions">
         <Button type="button" variant="outline" :disabled="store.busy" @click="dialog?.close()">{{
@@ -351,6 +407,11 @@ form {
 .import-title h2 {
   font-size: 19px;
 }
+#import-result {
+  margin-top: 16px;
+  line-height: 1.7;
+  color: var(--body);
+}
 .iconbtn {
   margin-left: auto;
   margin-right: -6px;
@@ -408,6 +469,11 @@ input::placeholder {
 #import-tip svg {
   margin-top: 2px;
 }
+#import-warning {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--body);
+}
 .import-actions {
   justify-content: flex-end;
   margin-top: 25px;
@@ -436,6 +502,27 @@ input::placeholder {
 }
 .file-picker:hover {
   background: var(--tint);
+}
+/* 识别到订阅地址即停止扫光，后续导入仍需用户确认。 */
+@media (prefers-reduced-motion: no-preference) {
+  .file-picker.scanning { position: relative; overflow: hidden; }
+  .file-picker.scanning::after {
+    content: '';
+    position: absolute;
+    inset: 0 7%;
+    background: linear-gradient(transparent 46%, var(--brand) 50%, transparent 51%);
+    pointer-events: none;
+    animation: qr-scan .82s linear infinite;
+  }
+  .file-picker.recognized svg { animation: qr-found .3s ease-out; }
+}
+@keyframes qr-scan {
+  from { transform: translateY(-52%); }
+  to { transform: translateY(52%); }
+}
+@keyframes qr-found {
+  from { opacity: .3; transform: scale(.65); }
+  65% { transform: scale(1.12); }
 }
 .file-picker strong {
   overflow-wrap: anywhere;

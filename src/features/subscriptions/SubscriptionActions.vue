@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
-import { computed, nextTick, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref } from 'vue'
 import {
   CheckCircle2,
   Eye,
   EyeOff,
   RefreshCw,
-  RotateCcw,
   Settings2,
   FileCode2,
   FileSearch,
@@ -15,13 +14,14 @@ import {
   X,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { Switch } from '@/components/ui/switch'
+import UpdateRoutePicker from './UpdateRoutePicker.vue'
 import { client } from '@/services/client'
 import type { Subscription } from '@/types/subscription'
 import { useSubscriptionStore } from './store'
 import SubscriptionFiles from './SubscriptionFiles.vue'
-import ConfigPreview from '@/features/preview/ConfigPreview.vue'
 
+// 首页也挂载订阅菜单，只有点击预览才需要解析配置对比界面。
+const ConfigPreview = defineAsyncComponent(() => import('@/features/preview/ConfigPreview.vue'))
 const previewId = ref('')
 /** 弹窗固定到打开菜单时的订阅，不受之后切换当前订阅影响。 */
 function preview() {
@@ -35,9 +35,15 @@ const files = ref<InstanceType<typeof SubscriptionFiles>>()
 const dialog = ref<HTMLDialogElement>()
 const id = ref('')
 const target = computed(() => store.profiles.find((p) => p.id === id.value))
-const enabled = ref(false)
+const route = ref<Subscription['route']>('direct')
+/** 跟随、关闭与自定义三种状态独立保存，切换选项不清空本次输入。 */
+const periods = [
+  { id: 'follow', label: '跟随订阅' },
+  { id: 'custom', label: '自定义' },
+  { id: 'off', label: '关闭' },
+] as const
+const period = ref<(typeof periods)[number]['id']>('follow')
 const minutes = ref<number | string>('')
-const follow = ref(true)
 const saving = ref(false)
 const error = ref('')
 const name = ref('')
@@ -47,8 +53,8 @@ const visible = ref(false)
 const pending = ref(false)
 let session = 0
 const draftMinutes = computed(() => {
-  if (follow.value) return null
-  return enabled.value ? Number(minutes.value) : 0
+  if (period.value === 'follow') return null
+  return period.value === 'off' ? 0 : Number(minutes.value)
 })
 const nameChanged = computed(
   () => !!name.value.trim() && name.value.trim() !== target.value?.name,
@@ -56,9 +62,23 @@ const nameChanged = computed(
 const addressChanged = computed(
   () => !!original.value && link.value.trim() !== original.value,
 )
-const scheduleChanged = computed(
-  () => target.value?.source === 'url' && draftMinutes.value !== target.value.customMinutes,
+const scheduleChanged = computed(() => {
+  const profile = target.value
+  if (profile?.source !== 'url') return false
+  if (period.value === 'custom' && !minutes.value) return true
+  return draftMinutes.value !== profile.customMinutes
+})
+const routeChanged = computed(() => target.value?.source === 'url' && route.value !== target.value.route)
+const changed = computed(
+  () => nameChanged.value || addressChanged.value || scheduleChanged.value || routeChanged.value,
 )
+/** 服务商响应头以小时为单位，旧数据不足整小时时仍按实际分钟展示。 */
+const recommendation = computed(() => {
+  const value = target.value?.serverMinutes
+  if (!value) return ''
+  if (value % 60) return t(`服务商建议每 ${value} 分钟更新一次。`, `Suggested interval: ${value} min.`)
+  return t(`服务商建议每 ${value / 60} 小时更新一次。`, `Suggested interval: ${value / 60} h.`)
+})
 
 /** 右键、键盘和更多按钮定位同一菜单。在视口边界处优先向左或向上展开。 */
 async function open(event: MouseEvent | KeyboardEvent, profile: Subscription) {
@@ -94,16 +114,17 @@ function clearSecret() {
   pending.value = false
 }
 
-/** 打开同一份订阅的名称、地址和自动更新。地址按需读取，取消不写回。 */
+/** 打开订阅时重置网络和周期草稿。地址按需读取，取消不写回。 */
 async function configure(profile: Subscription) {
   menu.value?.hidePopover()
   clearSecret()
   const current = session
   id.value = profile.id
   name.value = profile.name
-  follow.value = profile.customMinutes === null
-  enabled.value = !!(profile.customMinutes ?? profile.serverMinutes)
-  minutes.value = profile.customMinutes || profile.serverMinutes || ''
+  route.value = profile.route
+  period.value = profile.customMinutes === null ? 'follow' : profile.customMinutes ? 'custom' : 'off'
+  // 仅作为主动选择自定义时的初始输入，不给跟随模式添加默认周期。
+  minutes.value = profile.customMinutes || profile.serverMinutes || 60
   error.value = ''
   pending.value = profile.source === 'url'
   dialog.value?.showModal()
@@ -122,15 +143,7 @@ async function configure(profile: Subscription) {
   }
 }
 
-/** 取消本地间隔，交由后续的服务商响应决定更新频率。 */
-function reset() {
-  enabled.value = !!target.value?.serverMinutes
-  minutes.value = target.value?.serverMinutes ?? ''
-  follow.value = true
-  error.value = ''
-}
-
-/** 只提交名称、地址、周期里真正变化的项。地址未改时不把链接再发给后端。 */
+/** 仅提交变更的字段，更新方式和周期可以单独修改，不重发原链接。 */
 async function save() {
   const profile = target.value
   if (!profile || saving.value || pending.value) return
@@ -147,14 +160,14 @@ async function save() {
   const interval = draftMinutes.value
   if (
     profile.source === 'url' &&
-    enabled.value &&
+    period.value === 'custom' &&
     interval !== null &&
     (!Number.isSafeInteger(interval) || interval < 1)
   ) {
     error.value = t('请输入正整数分钟数')
     return
   }
-  if (!nameChanged.value && !addressChanged.value && !scheduleChanged.value) {
+  if (!changed.value) {
     dialog.value?.close()
     return
   }
@@ -164,6 +177,7 @@ async function save() {
       id: profile.id,
       ...(nameChanged.value ? { name: nextName } : {}),
       ...(addressChanged.value ? { original: original.value, address: nextAddress } : {}),
+      ...(routeChanged.value ? { route: route.value } : {}),
       ...(scheduleChanged.value ? { minutes: interval } : {}),
     })
     dialog.value?.close()
@@ -182,19 +196,18 @@ function run(action: 'activate' | 'refresh') {
   else void store.refresh(target.value.id)
 }
 
-/** 手动变更开关或间隔，进入自定义周期。 */
-function edit() {
-  follow.value = false
-  error.value = ''
-}
-
 /** 使用右键或更多菜单锁定的订阅，不依赖当前激活的卡片。 */
 function fileAction(mode: 'edit' | 'delete' | 'share') {
   menu.value?.hidePopover()
   if (target.value) void files.value?.open(mode, target.value)
 }
 
-defineExpose({ open, configure })
+/** 异常项不能打开普通菜单，仍通过原有确认弹窗删除本机副本。 */
+function removeUnavailable(row: Pick<Subscription, 'id' | 'name' | 'source'>) {
+  void files.value?.open('delete', row)
+}
+
+defineExpose({ open, configure, removeUnavailable })
 </script>
 <template>
   <div
@@ -285,41 +298,62 @@ defineExpose({ open, configure })
           </button>
         </div>
         <p v-else-if="pending" role="status">{{ t('正在读取…') }}</p>
-        <p class="note">{{ t('下次更新将使用新地址，当前配置和本地增强保持不变。') }}</p>
-        <label for="auto-enabled"
-          >{{ t('自动更新') }}
-          <Switch
-            id="auto-enabled"
-            v-model="enabled"
-            :aria-label="t('自动更新')"
-            @update:model-value="edit"
-          />
-        </label>
-        <label for="auto-interval"
-          >{{ t('自动更新间隔') }}
-          <span class="interval"
-            ><input
-              id="auto-interval"
-              type="number"
-              step="1"
-              min="1"
-              :disabled="!enabled"
-              :required="enabled"
-              v-model="minutes"
-              @input="edit"
-            />{{ t('分钟') }}</span
-          >
-        </label>
-        <div class="server">
-          <span
-            >{{ follow ? t('跟随订阅') : t('订阅建议') }} ·
-            {{ target.serverMinutes ? target.serverMinutes + ' ' + t('分钟') : t('未指定周期') }}</span
-          >
-          <button v-if="!follow" type="button" @click="reset">
-            <RotateCcw :size="14" />{{ t('恢复跟随') }}
-          </button>
-        </div>
-        <p class="hint">{{ t('应用运行时自动更新，启动时检查是否已到期。') }}</p>
+        <p v-if="addressChanged" class="note">
+          {{ t('下次更新将使用新地址，当前配置和本地增强保持不变。') }}
+        </p>
+        <UpdateRoutePicker v-model="route" :disabled="saving" @update:model-value="error = ''" />
+        <fieldset class="update-period" :disabled="saving">
+          <legend>{{ t('自动更新') }}</legend>
+          <div class="segments">
+            <button
+              v-for="item in periods"
+              :key="item.id"
+              type="button"
+              :aria-pressed="period === item.id"
+              @click="period = item.id; error = ''"
+            >
+              {{ t(item.label) }}
+            </button>
+          </div>
+          <Transition name="bee-fold">
+            <div v-show="period === 'custom'" :inert="period !== 'custom'">
+              <div>
+                <label for="auto-interval">
+                  {{ t('自动更新间隔') }}
+                  <span class="interval">
+                    <input
+                      id="auto-interval"
+                      v-model="minutes"
+                      type="number"
+                      step="1"
+                      min="1"
+                      :disabled="period !== 'custom'"
+                      required
+                      @input="error = ''"
+                    />
+                    {{ t('分钟') }}
+                  </span>
+                </label>
+              </div>
+            </div>
+          </Transition>
+          <p class="hint" aria-live="polite">
+            <span :key="period">
+              <template v-if="period === 'off'">{{ t('仅在手动点击更新时下载订阅。') }}</template>
+              <template v-else-if="period === 'follow' && !target.serverMinutes">
+                {{ t('订阅未指定周期，暂不自动更新。') }}
+              </template>
+              <template v-else>
+                {{ recommendation }}
+                {{
+                  route === 'bee'
+                    ? t('到期时若 Bee 代理不可用，待内核运行且本机 HTTP 或混合端口可用后补更新一次。')
+                    : t('应用运行时自动更新，启动时检查是否已到期。')
+                }}
+              </template>
+            </span>
+          </p>
+        </fieldset>
       </template>
       <p v-if="error" role="alert">{{ error }}</p>
       <footer>
@@ -327,7 +361,7 @@ defineExpose({ open, configure })
         <button
           class="save"
           type="submit"
-          :disabled="saving || pending || !name.trim() || (!nameChanged && !addressChanged && !scheduleChanged)"
+          :disabled="saving || pending || !name.trim() || !changed"
         >
           {{ t('保存') }}
         </button>
@@ -358,8 +392,6 @@ defineExpose({ open, configure })
 header,
 label,
 footer,
-.server,
-.server button,
 .interval {
   display: flex;
   align-items: center;
@@ -410,44 +442,29 @@ footer,
   background: #111a373f;
   backdrop-filter: blur(3px);
 }
-header > svg,
-.server button {
+header > svg {
   color: var(--brand);
 }
 .iconbtn {
   margin-left: auto;
 }
 label,
-.server,
 .link-line {
   justify-content: space-between;
 }
-label {
-  border-top: 1px solid var(--divider);
-  min-height: 60px;
-}
-label.stack,
-.note {
+label.stack {
   align-items: stretch;
   flex-direction: column;
   gap: 8px;
+  margin: 17px 0 4px;
 }
-label.stack {
-  border-top: 0;
-  min-height: 0;
-  margin: 8px 0 4px;
-}
-.caption,
 .note {
-  margin: 14px 0 0;
+  margin: 8px 0 0;
   color: var(--quiet);
   font-size: 12px;
 }
 label.caption {
-  border-top: 0;
-  min-height: 0;
-  color: var(--body);
-  font-size: 13px;
+  margin-top: 17px;
 }
 .link-line {
   display: flex;
@@ -491,17 +508,30 @@ input {
 input:disabled {
   opacity: 0.45;
 }
-.server,
+.update-period {
+  --fold-time: .18s;
+  min-width: 0;
+  margin-top: 17px;
+}
+label.stack, label.caption, legend {
+  font-weight: 550;
+}
+legend {
+  margin-bottom: 7px;
+}
+.update-period label {
+  margin-top: 13px;
+  font-size: 13px;
+}
 .hint {
   color: var(--quiet);
   font-size: 12px;
+  margin-top: 8px;
 }
-.server {
-  padding: 10px 0;
+@media (prefers-reduced-motion: no-preference) {
+  .update-period .hint > span { display: block; animation: period-hint .2s ease-out; }
 }
-.server button {
-  gap: 4px;
-}
+@keyframes period-hint { from { opacity: 0; transform: translateY(3px); } }
 footer {
   justify-content: flex-end;
   margin-top: 22px;

@@ -3,26 +3,33 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import {
   ArrowDown,
   ArrowUp,
+  AppWindow,
   Cable,
   ChevronDown,
   Globe2,
   History,
   LoaderCircle,
+  Network,
   RefreshCw,
   Search,
   Waypoints,
+  X,
 } from '@lucide/vue'
 import { defaultPageSize } from '@/types/globalConfig'
 import { t } from '@/lib/i18n'
 import { client } from '@/services/client'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import { bytes } from '@/features/traffic/store'
-import { eventTime, recentDays } from '@/features/logs/useLogHistory'
+import { eventTime } from '@/features/logs/useLogHistory'
 import { appInfo, processAliases } from '@/lib/appLogo'
 import { details, duration, endpoint, route as classify, type Connection, type Row } from './snapshot'
 import ListPager from '@/components/ListPager.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ConnectionFlow from './ConnectionFlow.vue'
+import ReplayPlayer from './ReplayPlayer.vue'
+import ReplayRange from './ReplayRange.vue'
+import { connectionsAt, type ReplayResult, type ReplayOverview, type ReplayRangeValue } from './replay'
+import { useReplaySegments } from './useReplaySegments'
 import RuleExplanation from './RuleExplanation.vue'
 import type { AppRoute } from '@/services/enhancements'
 import type { Direction } from './flow'
@@ -60,18 +67,77 @@ const direction = defineModel<Direction>('direction', { required: true })
 const store = useSubscriptionStore()
 const { config } = store
 const retention = computed(() => config.get('connectionRetentionDays'))
+/** 历史页默认只看最近七天。用户改过起止日期后，刷新不再把窗口推到当天。 */
+const defaultRangeDays = 7
 const clock = ref(Date.now())
-const dates = computed(() => recentDays(clock.value, retention.value))
+const from = ref('')
+const until = ref('')
+const followDefault = ref(true)
 const query = ref('')
 const protocol = ref('')
 const route = ref('')
-const date = ref('')
 const expanded = ref('')
 const list = ref<HTMLElement>()
 const data = shallowRef<Result>()
+/** 回放与普通历史分开存放，保留退出时要恢复的原始日期范围。 */
+const replay = ref(false)
+const segments = useReplaySegments()
+const { overview: track, position, recording, detail, waiting, error: segmentError } = segments
+const replayStart = ref<number>()
+/** 筛选固定整个范围，明细分段的起止时间由播放位置决定。 */
+const replayEnd = ref<number>()
+const customRange = ref(false)
+const speed = ref(4)
+const replayPage = ref(1)
+/** 按秒定位后再识别应用，避免为窗口内所有连接预先构建视图对象。 */
+const activeRows = computed(() => {
+  const second = (track.value?.start ?? 0) + position.value * 1000
+  const matches = connectionsAt(recording.value?.rows ?? [], second)
+  return matches.map(r => ({
+    app: appInfo(r.process, r.product, r.appId),
+    item: {
+      id: String(r.id), metadata: { host: r.host, process: r.process, network: r.network },
+      chains: [r.node], download: 0, upload: 0,
+    },
+    target: r.host,
+    protocol: r.network,
+    route: classify({ chains: [r.node] }),
+    started: r.started,
+    seen: r.seen,
+    connections: 1,
+  } satisfies Row & { seen: number }))
+})
+/** 顶部汇总与流向图采用相同的应用、出口、目标标识，始终包含列表的所有页。 */
+const replayStats = computed(() => {
+  const all = activeRows.value
+  return [
+    { icon: Cable, text: t('当时连接', 'Connections'), value: all.length },
+    { icon: AppWindow, text: t('应用', 'Apps'), value: new Set(all.map(r => r.app.id)).size },
+    { icon: Network, text: t('路由出口', 'Routes'), value: new Set(all.map(r => r.item.chains[0])).size },
+    { icon: Globe2, text: t('目标域名 / IP', 'Hosts / IPs'), value: new Set(all.map(r => r.target)).size },
+  ]
+})
+const replayPages = computed(() => Math.ceil(activeRows.value.length / defaultPageSize))
+const replayRows = computed(() => activeRows.value.slice(
+  (replayPage.value - 1) * defaultPageSize, replayPage.value * defaultPageSize,
+))
+watch(replayPages, n => { replayPage.value = Math.max(1, Math.min(n, replayPage.value)) })
+watch(replayPage, () => { if (list.value) list.value.scrollTop = 0 })
 const error = ref('')
 const loading = ref(false)
-const filtered = computed(() => !!(query.value.trim() || protocol.value || route.value || date.value))
+const filtered = computed(
+  () => !!(query.value.trim() || protocol.value || route.value || !followDefault.value),
+)
+const rangeStart = computed(() => dateKey(clock.value - retention.value * 86400000))
+const rangeEnd = computed(() => dateKey(clock.value))
+const rangeLabel = computed(() =>
+  followDefault.value
+    ? t(
+        '近 ' + Math.min(defaultRangeDays, retention.value) + ' 天',
+        'Last ' + Math.min(defaultRangeDays, retention.value) + ' days',
+      )
+    : from.value + ' – ' + until.value,
+)
 const page = ref(1)
 const pageSize = computed(() => data.value?.pageSize ?? defaultPageSize)
 const pages = computed(() => Math.ceil((data.value?.total ?? 0) / pageSize.value))
@@ -106,17 +172,114 @@ function project(records: RecordItem[]) {
 const rows = computed(() => project(data.value?.rows ?? []))
 const observed = computed(() => t('最后观测', 'Last observed'))
 
-/** 分流与当前列表使用相同的时间范围、筛选条件和翻页快照。 */
+/** 日期输入按本地日历读写，查询覆盖所选日期的完整一天。 */
+function pad(n: number) {
+  return String(n).padStart(2, '0')
+}
+function dateKey(ms: number) {
+  const d = new Date(ms)
+  return [d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join('-')
+}
+function dayStart(value: string) {
+  const [year, month, day] = value.split('-').map(Number)
+  if (!year || !month || !day) return undefined
+  return new Date(year, month - 1, day).getTime()
+}
+function nextDay(value: string) {
+  const start = dayStart(value)
+  if (start == null) return undefined
+  const next = new Date(start)
+  next.setDate(next.getDate() + 1)
+  return next.getTime()
+}
+function shiftDate(value: string, days: number) {
+  const start = dayStart(value)
+  if (start == null) return value
+  const next = new Date(start)
+  next.setDate(next.getDate() + days)
+  return dateKey(next.getTime())
+}
+
+/** 把查询窗口限制在保留期内，并保证开始日期不晚于结束日期。 */
+function clampRange(now = clock.value) {
+  const earliest = dateKey(now - retention.value * 86400000)
+  const latest = dateKey(now)
+  let start = from.value || shiftDate(latest, 1 - defaultRangeDays)
+  let end = until.value || latest
+  if (start < earliest) start = earliest
+  if (start > latest) start = latest
+  if (end < earliest) end = earliest
+  if (end > latest) end = latest
+  if (start > end) start = end
+  from.value = start
+  until.value = end
+}
+
+/** 默认窗口跟随当天滚动，覆盖最近七个自然日，且不超过当前保留期。 */
+function applyDefaultRange(now = Date.now()) {
+  clock.value = now
+  followDefault.value = true
+  until.value = dateKey(now)
+  from.value = shiftDate(until.value, 1 - Math.min(defaultRangeDays, retention.value))
+  clampRange(now)
+}
+
+/** 用户改过起止日期后固定该窗口，只在超出保留期时收回边界。 */
+function editRange() {
+  followDefault.value = false
+  clock.value = Date.now()
+  clampRange()
+  refresh()
+}
+
+/** 清除手动定位和进度，下次查询由后端寻找最近有数据的时段。 */
+function resetWindow() {
+  segments.clear()
+  replayStart.value = undefined
+  replayEnd.value = undefined
+  customRange.value = false
+  position.value = 0
+}
+
+/** 清空搜索和协议、出口筛选，回放中保留所选范围，普通历史恢复默认日期。 */
+function clearFilters() {
+  query.value = ''
+  protocol.value = ''
+  route.value = ''
+  if (!replay.value) applyDefaultRange()
+  refresh()
+}
+
+applyDefaultRange()
+
+/** 首次进入自动寻找最近的匹配记录，重新进入从原历史范围开始。 */
+function toggleReplay() {
+  replay.value = !replay.value
+  resetWindow()
+  refresh()
+}
+
+/** 确认后才替换播放器范围，不改变退出回放时要恢复的历史日期。 */
+function changeRange(range: ReplayRangeValue) {
+  segments.clear()
+  replayStart.value = range.start
+  replayEnd.value = range.end
+  customRange.value = true
+  position.value = 0
+  refresh()
+}
+
+/** 分流与当前列表使用相同的日期范围、筛选条件和翻页快照。结束日期包含当天。 */
 function currentFilter(next: number) {
-  const period = dates.value.find((d) => d.date === date.value)
   const keyword = query.value.trim()
   return {
     query: keyword,
     protocol: protocol.value,
     route: route.value,
-    // 与统计页一样，按 UTC 小时起点所属的本地日期筛选，兼容半小时和 45 分钟时区。
-    start: period && Math.ceil(period.start / 3600000) * 3600000,
-    end: period && Math.ceil(period.end / 3600000) * 3600000,
+    start: replayStart.value ?? dayStart(from.value),
+    end: replayEnd.value ?? nextDay(until.value),
+    replay: replay.value,
+    replayStart: replayStart.value,
     aliases: processAliases(keyword),
     snapshot,
     page: next,
@@ -153,8 +316,28 @@ async function load(next = 1, delayed = false) {
   expanded.value = ''
   const filter = currentFilter(next)
   data.value = undefined
+  segments.clear()
   async function fetchHistory() {
     try {
+      if (filter.replay) {
+        const result = await client<ReplayOverview>({ action: 'connectionHistory',
+          filter: { ...filter, replayOverview: true } })
+        if (token !== version) return
+        replayPage.value = 1
+        if (result.start != null && result.end != null) {
+          replayStart.value = result.start
+          replayEnd.value = result.end
+          position.value = filter.replayStart == null
+            ? result.firstActive ?? 0
+            : Math.min(position.value, Math.ceil((result.end - result.start) / 1000) - 1)
+          // 分段读取沿用首次查询时的筛选和快照，不让新连接混入回放。
+          segments.install(result, (start, end) => client<ReplayResult>({
+            action: 'connectionHistory',
+            filter: { ...filter, start, end, replayStart: start, snapshot: result.snapshot },
+          }))
+        }
+        return
+      }
       const result = await client<Result>({ action: 'connectionHistory', filter })
       if (token !== version) return
       data.value = result
@@ -173,22 +356,27 @@ async function load(next = 1, delayed = false) {
   else await fetchHistory()
 }
 
-/** 手动刷新取最新记录；筛选条件变化从第一页开始。 */
-function refresh(delayed = false) {
+/** 手动刷新取最新记录；默认窗口会推进到当前时刻。筛选条件变化从第一页开始。 */
+function refresh(delayed = false, slide = false) {
   clock.value = Date.now()
-  if (date.value && !dates.value.some((d) => d.date === date.value)) date.value = ''
+  if (slide && replay.value && !customRange.value) resetWindow()
+  if (slide && followDefault.value) applyDefaultRange(clock.value)
+  else clampRange(clock.value)
   snapshot = undefined
   page.value = 1
   void load(1, delayed)
 }
 watch(
-  [query, protocol, route, date, retention],
-  (values, old) => refresh(!!old.length && values[0] !== old[0]),
+  [query, protocol, route, retention],
+  (values, old) => {
+    if (replay.value && values[3] !== old[3]) resetWindow()
+    refresh(!!old.length && values[0] !== old[0])
+  },
   { immediate: true },
 )
 watch(
   () => props.flow,
-  () => void load(page.value),
+  () => { if (!replay.value) void load(page.value) },
 )
 onScopeDispose(() => {
   ++version
@@ -196,13 +384,17 @@ onScopeDispose(() => {
 })
 </script>
 <template>
-  <div class="connections history bee-tools">
-    <section class="summary panel" :aria-label="t('历史连接汇总', 'Connection history summary')">
+  <div class="connections history bee-tools" :class="{ replay }">
+    <section v-if="replay" class="summary panel" :aria-label="t('回放连接汇总', 'Replay summary')">
+      <article v-for="stat in replayStats" :key="stat.text">
+        <div><component :is="stat.icon" :size="16" />{{ stat.text }}</div>
+        <strong>{{ recording ? stat.value : '—' }}</strong>
+      </article>
+    </section>
+    <section v-else class="summary panel" :aria-label="t('历史连接汇总', 'Connection history summary')">
       <article>
         <div><Cable :size="16" />{{ t('历史连接', 'Connections') }}</div>
-        <strong>{{ data?.total ?? '—' }}</strong><span>{{
-          date || t('近 ' + retention + ' 天', 'Last ' + retention + ' days')
-        }}</span>
+        <strong>{{ data?.total ?? '—' }}</strong><span>{{ rangeLabel }}</span>
       </article>
       <article>
         <div><ArrowDown :size="16" class="down" />{{ t('累计下载', 'Received') }}</div>
@@ -236,18 +428,32 @@ onScopeDispose(() => {
             autocomplete="off"
             spellcheck="false"
             :aria-label="t('搜索连接历史', 'Search history')"
-            :placeholder="
-              t('搜索域名、IP、应用、进程、规则或节点', 'Search hosts, IPs, apps, rules or proxies')
-            "
+            :placeholder="replay ? t('搜索域名、应用、节点…', 'Search connections…')
+              : t('搜索域名、IP、应用、进程、规则或节点', 'Search hosts, IPs, apps, rules or proxies')"
         /></label>
-        <select
-          v-model="date"
-          :aria-label="t('流量日期', 'Traffic date')"
-          @focus="clock = Date.now()"
-        >
-          <option value="">{{ t('全部日期', 'All dates') }}</option>
-          <option v-for="d in dates" :key="d.date" :value="d.date">{{ d.date }}</option>
-        </select>
+        <ReplayRange v-if="replay" :start="replayStart" :end="replayEnd"
+          :days="retention" @apply="changeRange" />
+        <div v-else class="range" role="group" :aria-label="t('流量日期', 'Traffic date')">
+          <input
+            v-model="from"
+            type="date"
+            :min="rangeStart"
+            :max="until || rangeEnd"
+            :aria-label="t('开始日期', 'Start date')"
+            @focus="clock = Date.now()"
+            @change="editRange"
+          />
+          <span aria-hidden="true">–</span>
+          <input
+            v-model="until"
+            type="date"
+            :min="from || rangeStart"
+            :max="rangeEnd"
+            :aria-label="t('结束日期', 'End date')"
+            @focus="clock = Date.now()"
+            @change="editRange"
+          />
+        </div>
         <select v-model="protocol" :aria-label="t('网络协议', 'Protocol')">
           <option value="">{{ t('全部协议', 'All protocols') }}</option>
           <option>TCP</option>
@@ -265,13 +471,17 @@ onScopeDispose(() => {
             :aria-label="t('刷新', 'Refresh')"
             :title="t('刷新', 'Refresh')"
             :disabled="loading"
-            @click="refresh()"
+            @click="refresh(false, true)"
           >
             <RefreshCw :size="15" />
           </button>
         </div>
+        <button class="tool-button machine" :aria-pressed="replay" @click="toggleReplay"
+          :title="replay ? t('退出时光机', 'Exit time machine') : t('网络时光机', 'Time machine')">
+          <History :size="16" />{{ t('时光机', 'Time machine') }}<X v-if="replay" :size="14" />
+        </button>
       </div>
-      <div v-if="data?.failed" class="tool-row feedback tool-error" role="alert">
+      <div v-if="data?.failed || track?.failed || recording?.failed" class="tool-row feedback tool-error" role="alert">
         {{
           t(
             '最近一次写入失败，连接历史可能不完整。',
@@ -279,27 +489,31 @@ onScopeDispose(() => {
           )
         }}
       </div>
-      <div v-if="loading || error || !rows.length" class="vacant" role="status">
-        <LoaderCircle v-if="loading" class="spinning" :size="25" /><History v-else :size="25" />
+      <div v-if="loading || error || !(replay ? activeRows.length : rows.length)" class="vacant" role="status">
+        <LoaderCircle v-if="loading || waiting" class="spinning" :size="25" /><History v-else :size="25" />
         <h2>
           {{
-            loading
+            loading || waiting
               ? t('读取中', 'Loading')
-              : error ||
-                (filtered
+              : error || segmentError ||
+                (replay && track
+                  ? track.firstActive != null
+                    ? t('这一秒没有匹配的连接', 'No matching connections in this second')
+                    : t('此时段没有匹配的连接', 'No matching connections in this interval')
+                  : filtered
                   ? t('没有匹配的连接', 'No matching connections')
                   : t('暂无连接历史', 'No connection history yet'))
           }}
         </h2>
-        <button v-if="error" class="tool-button" @click="refresh()">{{ t('重试', 'Retry') }}</button>
+        <button v-if="error || segmentError" class="tool-button" @click="refresh()">{{ t('重试', 'Retry') }}</button>
         <button
-          v-else-if="!loading && filtered"
+          v-else-if="!loading && !waiting && filtered && track?.firstActive == null"
           class="tool-button"
-          @click="query = protocol = route = date = ''"
+          @click="clearFilters"
         >
           {{ t('清除筛选', 'Clear filters') }}
         </button>
-        <p v-else-if="!loading">
+        <p v-else-if="!loading && !replay">
           {{
             t(
               '代理运行时自动记录本机采样到的连接。升级前的统计无法还原为连接明细。',
@@ -308,8 +522,39 @@ onScopeDispose(() => {
           }}
         </p>
       </div>
-      <ConnectionFlow v-else-if="flow" :rows="rows" v-model:direction="direction" history paused
+      <ConnectionFlow v-else-if="flow" :rows="replay ? activeRows : rows" :replay="replay" v-model:direction="direction" history paused
         :routing="routing" :routes="routes" :saving="saving" @route="emit('route', $event, rows)" />
+      <template v-else-if="replay">
+        <div class="scroll" ref="list">
+          <table class="replay-table">
+            <colgroup><col style="width: 21%" /><col style="width: 23%" /><col /><col style="width: 9%" /><col /><col /></colgroup>
+            <thead>
+              <tr>
+                <th>{{ t('应用', 'App') }}</th><th>{{ t('目标域名 / IP', 'Host / IP') }}</th>
+                <th>{{ t('路由出口', 'Route') }}</th><th>{{ t('协议', 'Protocol') }}</th>
+                <th>{{ t('开始时间', 'Started') }}</th><th>{{ observed }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in replayRows" :key="row.item.id">
+                <td :title="[row.app.name, row.app.process].filter(Boolean).join(' · ')"><div class="replay-app">
+                  <AppIcon :app-id="row.app.id" :name="row.app.name" compact /><span>{{ row.app.name }}</span>
+                </div></td>
+                <td :title="row.target">{{ row.target || '—' }}</td>
+                <td :class="row.route" :title="row.item.chains[0]">{{ row.item.chains[0] || '—' }}</td>
+                <td>{{ row.protocol || '—' }}</td>
+                <td :title="eventTime(row.started)">{{ eventTime(row.started).slice(11) }}</td>
+                <td :title="eventTime(row.seen)">{{ eventTime(row.seen).slice(11) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <footer class="tool-row">
+          <span class="tool-note">{{ (replayPage - 1) * defaultPageSize + 1 }}–{{ (replayPage - 1) * defaultPageSize + replayRows.length }} / {{ activeRows.length }}</span>
+          <span class="tool-grow" />
+          <ListPager v-if="replayPages > 1" v-model:page="replayPage" :last="replayPages" />
+        </footer>
+      </template>
       <template v-else>
         <div class="scroll" ref="list">
           <table>
@@ -402,6 +647,8 @@ onScopeDispose(() => {
           <ListPager v-if="pages > 1" :page="page" :last="pages" @update:page="load" />
         </footer>
       </template>
+      <ReplayPlayer v-if="replay && track" v-model="position" v-model:speed="speed"
+        :overview="track" :detail="detail" :waiting="waiting" :failed="!!segmentError" :flow="flow" />
     </section>
   </div>
 </template>

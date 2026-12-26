@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
-import { computed, nextTick, ref, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onScopeDispose, ref, shallowRef } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
 import {
+  Check,
   Copy,
   Download,
   Eye,
@@ -15,7 +16,6 @@ import {
   Trash2,
   X,
 } from '@lucide/vue'
-import { QrcodeCanvas } from 'qrcode.vue'
 import { Button } from '@/components/ui/button'
 import { client } from '@/services/client'
 import type { Subscription } from '@/types/subscription'
@@ -32,8 +32,12 @@ const tabs = [
   { key: 'qr', name: '二维码', icon: QrCode },
   { key: 'file', name: '文件', icon: FileText },
 ] as const
+// 切到二维码标签后再加载编码器，复制链接与导出文件无需加载。
+const QrcodeCanvas = defineAsyncComponent(() => import('qrcode.vue').then((m) => m.QrcodeCanvas))
 const dialog = ref<HTMLDialogElement>()
-const profile = shallowRef<Subscription>()
+// 删除异常订阅仅依赖索引信息，无需加载损坏的原文。
+type FileTarget = Pick<Subscription, 'id' | 'name' | 'source'>
+const profile = shallowRef<FileTarget>()
 const mode = ref<keyof typeof actions>('edit')
 const tab = ref<(typeof tabs)[number]['key']>('link')
 const original = ref('')
@@ -54,9 +58,22 @@ const nextName = computed(() => {
   return store.profiles.length > 1 ? (store.profiles[i + 1] ?? store.profiles[0]).name : ''
 })
 let session = 0
+// 仅最后一次复制可以更新确认图标，切换标签或关闭时作废未完成的回调。
+let copyRequest = 0
+const copied = ref(0)
+let restoreIcon: ReturnType<typeof setTimeout> | undefined
+
+/** 恢复图标时保留原来的状态文案，方便读屏软件读完。 */
+function clearCopy() {
+  copyRequest++
+  clearTimeout(restoreIcon)
+  copied.value = 0
+}
+onScopeDispose(clearCopy)
 
 /** 弹窗关闭即释放原文、链接和二维码，过期请求不得重新填入内容。 */
 function reset() {
+  clearCopy()
   session++
   profile.value = undefined
   original.value = ''
@@ -70,7 +87,7 @@ function reset() {
 }
 
 /** 编辑和分享按需获取对应内容，删除确认界面无需读取任何节点密钥。 */
-async function open(action: keyof typeof actions, row: Subscription) {
+async function open(action: keyof typeof actions, row: FileTarget) {
   reset()
   const current = session
   profile.value = row
@@ -124,6 +141,7 @@ async function commit() {
 
 /** 分享方式切换时重新遮盖链接，清除上一次操作提示。 */
 function selectTab(next: typeof tab.value) {
+  clearCopy()
   tab.value = next
   visible.value = false
   message.value = ''
@@ -132,10 +150,18 @@ function selectTab(next: typeof tab.value) {
 
 /** 由用户点击触发复制。浏览器未授权时仍可手动选中链接。 */
 async function copy() {
+  clearCopy()
+  const request = copyRequest
   try {
     await navigator.clipboard.writeText(link.value)
+    if (request !== copyRequest) return
+    error.value = ''
     message.value = t('链接已复制')
+    copied.value = request
+    restoreIcon = setTimeout(clearCopy, 1150)
   } catch {
+    if (request !== copyRequest) return
+    message.value = ''
     error.value = t('无法写入剪贴板，请手动复制链接')
   }
 }
@@ -202,7 +228,9 @@ defineExpose({ open })
                   '删除后切换到「' + nextName + '」。',
                   'After deletion, the app will switch to “' + nextName + '”.',
                 )
-              : t('删除后将回到导入页。')
+              : store.unavailableProfiles.length
+                ? t('删除后将没有可用订阅。', 'No usable profiles will remain.')
+                : t('删除后将回到导入页。')
           }}
         </p>
       </template>
@@ -271,14 +299,16 @@ defineExpose({ open })
             >
               <component :is="visible ? EyeOff : Eye" :size="17" />
             </button>
-            <Button @click="copy"><Copy />{{ t('复制链接') }}</Button>
+            <Button class="px-3" @click="copy">
+              <span class="copy-icon" :key="copied"><Copy /><Check v-if="copied" /></span>{{ t('复制链接') }}
+            </Button>
           </div>
           <p class="note">{{ t('链接和二维码都能访问订阅，请只分享给可信的人。') }}</p>
         </template>
       </template>
       <p v-if="pending" role="status">{{ t('正在读取…') }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
-      <p v-if="message" role="status">{{ message }}</p>
+      <p v-if="message" role="status" :class="{ confirmed: copied }">{{ message }}</p>
       <footer v-if="mode !== 'share'">
         <Button variant="outline" :disabled="submitting" @click="dialog?.close()">{{
           t('取消')
@@ -382,6 +412,17 @@ input {
   display: grid;
   place-items: center;
 }
+.copy-icon { display: grid; }
+.copy-icon svg { grid-area: 1 / 1; }
+.copy-icon svg:not(:only-child):first-child { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .copy-icon svg:not(:only-child):first-child { animation: copy-out .11s ease-in; }
+  .copy-icon svg + svg { animation: copy-check .24s .09s ease-out backwards; }
+  .confirmed { animation: copy-confirm .22s ease-out; }
+}
+@keyframes copy-out { from { opacity: 1; } to { transform: scale(.35); } }
+@keyframes copy-check { from { transform: scale(0); } 65% { transform: scale(1.13); } }
+@keyframes copy-confirm { from { opacity: 0; transform: translateY(3px); } }
 .export button {
   margin-top: 16px;
 }

@@ -86,7 +86,7 @@ fn product_name(filename: &[u16]) -> Option<Version> {
 }
 
 /// 只读取本机固定磁盘上的可执行文件，不运行程序。
-fn read_product_name(path: &str) -> Option<Version> {
+pub(crate) fn read_product_name(path: &str) -> Option<Version> {
     if !executable(path) {
         return None;
     }

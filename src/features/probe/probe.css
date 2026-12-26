@@ -1,0 +1,194 @@
+.probe {
+  display: flex; flex-direction: column; height: 100dvh; padding: 0 18px 17px;
+  background: var(--card); border: 1px solid var(--line); font-size: 13px;
+  user-select: none; overflow: auto; font-variant-numeric: tabular-nums;
+}
+.probe > * { flex: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .probe { animation: probe-open .4s cubic-bezier(.2,.8,.25,1); }
+  .identity { animation: probe-identity .37s ease-out; }
+  .probe-meter .bar { animation: probe-bar .62s .1s cubic-bezier(.2,.8,.25,1) backwards; }
+  /* 录制时按连接键复用标记，只有新插入的竖线和圆点播放一次。 */
+  .probe :deep(.recorder .summary:has(.live) .timeline path) {
+    transform-origin: 0 33px;
+    animation: marker-line .16s ease-out;
+  }
+  .probe :deep(.recorder .summary:has(.live) .timeline circle) {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: marker-dot .16s .1s ease-out backwards;
+  }
+}
+@keyframes marker-line { from { transform: scaleY(0); } }
+@keyframes marker-dot { from { transform: scale(0); } 65% { transform: scale(1.22); } }
+@keyframes probe-open {
+  from { opacity: .18; transform: translateY(12px) scale(.96); }
+}
+@keyframes probe-identity { from { opacity: .2; transform: translateY(8px); } }
+@keyframes probe-bar {
+  from { clip-path: inset(0 100% 0 0 round 5px); }
+  to { clip-path: inset(0 round 5px); }
+}
+header, button, .identity, .section-title, .exit, .count, .probe-meter div, .probe-meter span, footer {
+  display: flex; align-items: center; gap: 7px;
+}
+header { height: 54px; cursor: move; color: var(--body); }
+header :is(img, strong, span) { pointer-events: none; }
+header strong { color: var(--ink); font-size: 17px; letter-spacing: -.7px; }
+header span { border-left: 1px solid var(--line); padding-left: 10px; margin-right: auto; font-size: 12px; }
+button { border-radius: 8px; }
+button:not(.aim):hover { background: var(--subtle); }
+button:disabled { opacity: .6; cursor: default; }
+header button, .section-title button { min-width: 28px; height: 28px; justify-content: center; }
+button:not(.aim) svg, .count svg { width: 16px; height: 16px; }
+header .probe-close:hover { background: #d82c43; color: white; }
+.aim {
+  background: radial-gradient(circle at 97% 5%, #59baff, transparent 31%),
+    linear-gradient(110deg, #0b2762, #1042bf 62%, #2774ff);
+  color: white; min-height: 92px; gap: 20px; padding: 12px 16px 12px 23px;
+  text-align: left; border-radius: 14px; position: relative; overflow: hidden;
+  touch-action: none; isolation: isolate;
+}
+/* 热点对准圆心。按下后覆盖标题栏和其他控件的光标，直到释放或取消捕获。 */
+.picker:enabled, .probe.aiming, .probe.aiming :deep(*) {
+  cursor: url('./aim.svg') 16 16, crosshair;
+}
+.aim::before {
+  content: ''; position: absolute; inset: 0; z-index: -1;
+  background: repeating-radial-gradient(circle at 105% 112%, transparent 0 11px, #ffffff1a 12px, transparent 13px);
+  mask-image: linear-gradient(90deg, transparent 33%, black);
+}
+.aim b, .identity h2 { font-size: 16px; font-weight: 650; letter-spacing: -.3px; }
+.reticle {
+  width: 52px; height: 52px; background: white; color: var(--ocean-blue); flex: none;
+  border-radius: 50%; display: grid; place-items: center; box-shadow: 0 0 0 7px #ffffff57;
+}
+small { display: block; font-size: 12px; color: var(--quiet); }
+.aim small { color: #ebf4ff; margin-top: 3px; }
+.identity { padding: 9px 0 13px; gap: 10px; }
+.identity .repick {
+  margin-left: auto; white-space: nowrap; flex: none; padding: 6px 10px; touch-action: none;
+  color: var(--brand); background: var(--tint); font-size: 12px;
+}
+.probe-tabs {
+  display: flex; padding: 3px; margin-bottom: 12px;
+  background: var(--subtle); border: 1px solid var(--line); border-radius: 10px;
+}
+.probe-tabs button { flex: 1; justify-content: center; height: 30px; color: var(--quiet); }
+.probe-tabs button[aria-pressed=true] {
+  color: var(--brand); background: var(--card); box-shadow: var(--shadow); font-weight: 600;
+}
+.probe .quick-record {
+  background: var(--ocean-blue); color: white; font-weight: 550; padding: 5px 9px; white-space: nowrap;
+}
+.probe .quick-record:hover { background: #1049db; }
+.quick-record i { width: 8px; height: 8px; background: currentColor; border-radius: 50%; }
+.mini-record { height: 88px; padding: 0 12px; background: var(--subtle); }
+.mini-record b { margin-left: auto; flex: none; color: var(--brand); }
+.mini-record b.live { color: var(--record-red); }
+.probe { --record-red: #cc3348; --record-violet: #7552ce; }
+.probe.dark { --record-red: #ff899d; --record-violet: #bc9cff; }
+.probe .recorder { flex: 1; min-height: 325px; }
+.logo { display: grid; place-items: center; font-weight: 600; width: 30px; height: 30px; flex: none; color: var(--brand); }
+.identity .logo { width: 36px; height: 36px; position: relative; }
+.identity .lock { display: none; }
+.logo :deep(img) { width: 85%; height: 85%; }
+.count { margin-left: auto; white-space: nowrap; font-size: 12px; color: var(--body); }
+.count svg { color: var(--brand); }
+.probe-meter { padding: 13px 15px; border-radius: 12px; background: var(--subtle); }
+.probe-meter div, .section-title { justify-content: space-between; font-size: 12px; color: var(--body); }
+.probe-meter span { gap: 5px; }
+.probe-meter b { color: var(--ink); font-weight: 550; font-size: 13px; }
+.probe-meter .bar { height: 8px; border-radius: 6px; background: var(--line); overflow: hidden; margin: 10px 0; gap: 3px; }
+.bar i { height: 100%; border-radius: 2px; }
+.probe-meter span i { width: 8px; height: 8px; border-radius: 50%; }
+[data-via=proxy] { --via: var(--ocean-blue); }
+[data-via=direct] { --via: var(--mint); }
+[data-via=other] { --via: var(--weak); }
+i[data-via] { background: var(--via); }
+/* 在原有统计行的空白处绘制分支，不改动明细列表与紧凑窗口的尺寸。 */
+.routes { width: 88px; min-width: 0; height: 19px; flex-shrink: 10; pointer-events: none; }
+.routes path { stroke: var(--via); fill: none; stroke-width: 2; stroke-linecap: round; opacity: .58; }
+.routes .packet { opacity: 0; }
+.routes g circle { fill: var(--via); }
+@media (prefers-reduced-motion: no-preference) {
+  .aiming .reticle, .identity .logo { color: var(--brand); }
+  .aiming .reticle { position: relative; }
+  .aiming .reticle::after, .identity .logo::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: 50%;
+    border: 1.5px solid currentColor;
+    animation: probe-radar .86s ease-out 2 both;
+  }
+  .aiming .reticle::after { color: white; animation-iteration-count: infinite; }
+  .identity .lock {
+    display: block;
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    animation: probe-lock .62s ease-out both;
+  }
+  .routes path:first-child {
+    stroke-dasharray: 1;
+    animation: probe-branch .68s ease-out backwards;
+  }
+  .routes g:nth-child(2) path:first-child { animation-delay: .13s; }
+  .routes g:nth-child(3) path:first-child { animation-delay: .24s; }
+  .routes .packet {
+    stroke-dasharray: .13 1;
+    stroke-width: 3;
+    animation: probe-packet 2.45s .7s ease-in-out infinite;
+  }
+  .routes g:nth-child(2) .packet { animation-delay: 1.32s; }
+  .routes g:nth-child(3) .packet { animation-delay: 1.91s; }
+  .routes g circle { animation: probe-identity .32s .58s backwards; }
+  .bar i { transition: flex-grow .48s ease-out; }
+}
+@keyframes probe-radar {
+  from { transform: scale(.9); opacity: .65; }
+  to { transform: scale(1.7); opacity: 0; }
+}
+@keyframes probe-lock {
+  from { transform: scale(1.65) rotate(-35deg); opacity: 0; }
+  48% { transform: scale(1.14); opacity: .9; }
+  to { transform: scale(.8); opacity: 0; }
+}
+@keyframes probe-branch { from { stroke-dashoffset: 1; } }
+@keyframes probe-packet {
+  0% { stroke-dashoffset: .13; opacity: 0; }
+  10%, 46% { opacity: 1; }
+  60%, 100% { stroke-dashoffset: -1; opacity: 0; }
+}
+.section-title { padding: 12px 0 4px; min-height: 42px; }
+.section-title b { font-size: 13px; color: var(--ink); }
+.probe .probe-body { flex: 1; min-height: 54px; overflow: auto; scrollbar-width: thin; }
+.pick, .line { width: 100%; border-bottom: 1px solid var(--divider); border-radius: 0; }
+.pick { gap: 11px; height: 52px; padding: 0 5px; }
+.pick .truncate { margin-right: auto; }
+.pick small { flex: none; }
+.pick svg, .line svg { color: var(--quiet); }
+.line button { width: 100%; min-height: 42px; text-align: left; padding: 6px 1px; }
+.domain { flex: 1; font-weight: 500; }
+.domain small { font-size: 11px; font-weight: 400; }
+.exit { font-size: 12px; max-width: 42%; color: var(--body); gap: 5px; }
+.exit img { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; }
+.exit.local, .exit.local svg { color: var(--positive); }
+.line button[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 8px; padding: 11px; border-radius: 9px;
+  font-size: 12px; background: var(--subtle); margin-bottom: 8px; user-select: text; }
+dt { color: var(--quiet); }
+dd { text-align: right; overflow-wrap: anywhere; }
+.unseen { text-align: center; margin: 15% auto 0; max-width: 265px; }
+.unseen svg { margin: 0 auto 12px; color: var(--quiet); }
+p { color: var(--quiet); font-size: 12px; margin-top: 12px; }
+p[role=alert] { color: var(--warning); }
+footer { gap: 10px; padding-top: 14px; }
+footer button { flex: 1; justify-content: center; height: 38px; border-radius: 10px; border: 1px solid var(--line); }
+footer button:first-child { background: var(--ocean-blue); color: white; border: none; }
+footer button:first-child:hover { background: #1049db; }
+@media (max-height: 530px) {
+  .probe:not(.mini) .probe-body { overflow: visible; flex: none; }
+}

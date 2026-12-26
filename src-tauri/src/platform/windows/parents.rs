@@ -1,4 +1,4 @@
-//! 仅为可能属于宿主应用的进程查询本机端点。PID、路径和父进程信息均不进入历史库。
+//! 通过进程快照识别 TUN 内核和连接所属的宿主应用。PID、路径和父进程信息均不进入历史库。
 use super::product_names::executable;
 use crate::{mihomo::applications::Probe, platform::sockets};
 use std::{
@@ -8,13 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, ERROR_NO_MORE_FILES, FILETIME, GetLastError, INVALID_HANDLE_VALUE},
     System::{Diagnostics::ToolHelp::*, Threading::*},
 };
 
-/// 父子关系来自同一快照，实际使用前再校验进程创建时间，防止 PID 被重用。
-fn parent_ids() -> HashMap<u32, u32> {
-    let mut ids = HashMap::new();
+/// 在同一份快照中读取父子关系和可执行文件名。枚举中途失败时不能据此认定子进程唯一。
+fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W)) -> Option<()> {
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
@@ -23,20 +22,54 @@ fn parent_ids() -> HashMap<u32, u32> {
     unsafe {
         let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if handle == INVALID_HANDLE_VALUE {
-            return ids;
+            return None;
         }
         let mut ok = Process32FirstW(handle, &mut entry);
         while ok != 0 {
-            ids.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            visit(&entry);
             ok = Process32NextW(handle, &mut entry);
         }
+        let complete = GetLastError() == ERROR_NO_MORE_FILES;
         CloseHandle(handle);
+        complete.then_some(())
     }
-    ids
+}
+
+/// 连接归属还会校验进程创建时间，防止 PID 被重用。
+fn parent_ids() -> HashMap<u32, u32> {
+    let mut ids = HashMap::new();
+    visit_processes(|entry| {
+        ids.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+    })
+    .map(|()| ids)
+    .unwrap_or_default()
+}
+
+/// 普通客户端可能无权打开 SYSTEM 启动的内核，端口诊断只需快照中的直接子进程信息。
+pub(super) fn service_core(service: u32) -> Option<u32> {
+    let mut children = Vec::new();
+    visit_processes(|entry| {
+        if entry.th32ParentProcessID == service {
+            children.push(*entry);
+        }
+    })?;
+    unique_core(&children)
+}
+
+/// 只接受唯一且文件名匹配的子进程，多会话或重启交叠期间不猜测所属内核。
+fn unique_core(children: &[PROCESSENTRY32W]) -> Option<u32> {
+    let [child] = children else {
+        return None;
+    };
+    let end = child.szExeFile.iter().position(|&c| c == 0)?;
+    String::from_utf16(&child.szExeFile[..end])
+        .ok()?
+        .eq_ignore_ascii_case("mihomo.exe")
+        .then_some(child.th32ProcessID)
 }
 
 /// 从同一个只读句柄取得进程镜像和创建时间，不读取命令行、环境或内存。
-fn image(pid: u32) -> Option<(String, u64)> {
+pub(super) fn image(pid: u32) -> Option<(String, u64)> {
     let mut path = vec![0u16; 32768];
     let mut length = path.len() as u32;
     let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
@@ -183,6 +216,27 @@ pub(crate) fn lookup<'a>(rows: &[Probe<'a>]) -> HashMap<&'a str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 用不存在的 PID 构造快照，确保诊断不依赖打开内核进程或读取完整路径。
+    #[test]
+    fn tun_core_uses_only_the_unique_child_snapshot() {
+        let mut core = PROCESSENTRY32W {
+            th32ProcessID: u32::MAX,
+            ..Default::default()
+        };
+        for (slot, unit) in core.szExeFile.iter_mut().zip("MiHoMo.ExE".encode_utf16()) {
+            *slot = unit;
+        }
+        assert_eq!(unique_core(&[core]), Some(core.th32ProcessID));
+        assert_eq!(unique_core(&[]), None);
+        let mut other = core;
+        other.th32ProcessID -= 1;
+        assert_eq!(unique_core(&[core, other]), None);
+        other.szExeFile[0] = b'x' as u16;
+        assert_eq!(unique_core(&[other]), None);
+        assert_eq!(unique_core(&[core, other]), None);
+    }
+
     #[test]
     fn ambiguous_ports_cannot_claim_an_app() {
         let mut owners = Owners::default();

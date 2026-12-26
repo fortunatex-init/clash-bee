@@ -3,6 +3,7 @@ pub(crate) mod icons;
 pub(crate) mod parents;
 pub(crate) mod product_names;
 pub(crate) mod service;
+pub(crate) mod windows_list;
 use super::{Backend, Result, allow_network_change};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
@@ -17,6 +18,37 @@ pub(crate) struct System;
 pub(crate) struct Settings {
     flags: u32,
     server: Vec<u16>,
+}
+
+/// 自动发现和 PAC 可能按目标选择代理。手动配置需核对 HTTP、HTTPS 两种协议。
+pub(super) fn classify_proxy(settings: &Settings, port: Option<u16>) -> &'static str {
+    if settings.flags & (PROXY_TYPE_AUTO_PROXY_URL | PROXY_TYPE_AUTO_DETECT) != 0 {
+        return "unknown";
+    }
+    if settings.flags & PROXY_TYPE_PROXY == 0 {
+        return "off";
+    }
+    let Ok(server) = String::from_utf16(&settings.server) else {
+        return "unknown";
+    };
+    let matches = |endpoint: &str| {
+        endpoint
+            .trim()
+            .rsplit_once(':')
+            .is_some_and(|(host, value)| super::proxy_matches(host, value.parse().ok(), port))
+    };
+    let matched = if server.contains('=') {
+        ["http", "https"].iter().all(|protocol| {
+            server
+                .split(';')
+                .filter_map(|item| item.split_once('='))
+                .find(|(scheme, _)| scheme.trim().eq_ignore_ascii_case(protocol))
+                .is_some_and(|(_, endpoint)| matches(endpoint))
+        })
+    } else {
+        matches(&server)
+    };
+    if matched { "matched" } else { "other" }
 }
 
 /// WinTun 创建设备和写入路由需要提升后的令牌，不静默请求提权。
@@ -142,6 +174,31 @@ impl Backend for System {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 使用离线快照区分关闭、手动代理、分协议配置和自动代理，不读取注册表。
+    #[test]
+    fn classify_default_connection() {
+        let state = |flags, server: &str| {
+            classify_proxy(
+                &Settings {
+                    flags,
+                    server: server.encode_utf16().collect(),
+                },
+                Some(7890),
+            )
+        };
+        assert_eq!(state(PROXY_TYPE_DIRECT, "127.0.0.1:7890"), "off");
+        assert_eq!(state(PROXY_TYPE_PROXY, "127.0.0.1:7890"), "matched");
+        assert_eq!(
+            state(PROXY_TYPE_PROXY, "http=127.0.0.1:7890;https=localhost:7890"),
+            "matched"
+        );
+        assert_eq!(
+            state(PROXY_TYPE_PROXY, "http=127.0.0.1:7890;https=localhost:7891"),
+            "other"
+        );
+        assert_eq!(state(PROXY_TYPE_AUTO_PROXY_URL, ""), "unknown");
+    }
+
     /// 仅验证真实 WinINet 查询、目标构造和测试保护，不写注册表。
     #[test]
     fn read_only_default_connection() {

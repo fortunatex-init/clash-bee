@@ -32,6 +32,34 @@ pub(crate) struct Settings {
     values: Dictionary,
 }
 
+/// 主服务的自动代理无法仅靠静态配置判定。关闭的协议即使保留了原地址也不算启用。
+pub(super) fn classify_proxy(settings: &Settings, port: Option<u16>) -> &'static str {
+    let values = &settings.values;
+    let enabled = |key: &str| {
+        values.get(key).is_some_and(|flag| {
+            flag.as_signed_integer() == Some(1) || flag.as_boolean() == Some(true)
+        })
+    };
+    if enabled("ProxyAutoConfigEnable") || enabled("ProxyAutoDiscoveryEnable") {
+        return "unknown";
+    }
+    if !enabled("HTTPEnable") && !enabled("HTTPSEnable") && !enabled("SOCKSEnable") {
+        return "off";
+    }
+    let matched = ["HTTP", "HTTPS"].iter().all(|protocol| {
+        let host = values
+            .get(&format!("{protocol}Proxy"))
+            .and_then(Value::as_string);
+        let actual = values
+            .get(&format!("{protocol}Port"))
+            .and_then(Value::as_signed_integer)
+            .and_then(|n| u16::try_from(n).ok());
+        enabled(&format!("{protocol}Enable"))
+            && host.is_some_and(|host| super::proxy_matches(host, actual, port))
+    });
+    if matched { "matched" } else { "other" }
+}
+
 /// 通过 CoreFoundation 序列化字典，不在会话锁之外保留原生指针。
 fn dictionary(value: &CFType) -> Result<Dictionary> {
     let data =
@@ -157,5 +185,30 @@ impl Backend for System {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 用内存中的网络服务字典验证接管、释放和 PAC，不读写真实网络服务。
+    #[test]
+    fn classify_service_proxy() {
+        let original = Settings {
+            path: String::new(),
+            values: Dictionary::new(),
+        };
+        let mut target = System.target(&original, 7890).unwrap();
+        assert_eq!(classify_proxy(&target, Some(7890)), "matched");
+        assert_eq!(classify_proxy(&target, Some(7891)), "other");
+        assert_eq!(
+            classify_proxy(&System.released(&target).unwrap(), Some(7890)),
+            "off"
+        );
+        target
+            .values
+            .insert("ProxyAutoConfigEnable".into(), Value::from(1i64));
+        assert_eq!(classify_proxy(&target, Some(7890)), "unknown");
     }
 }

@@ -30,6 +30,8 @@ Windows 首次启用 TUN 时，应用可能请求安装独立服务。打包流�
 
 ## GitHub 预发行版与正式版
 
+标签发布时，macOS ARM64 只申请一台机器。在「Desktop release」的「Package · macos-arm64」中先运行隔离测试，再构建并检查 DMG。测试未通过或被跳过时，该任务不会提供新的发布包。其余五个平台仍通过「Desktop checks」并行检查。单独手动运行「Desktop checks」时仍覆盖六个平台。
+
 推送与当前版本匹配的 `vX.Y.Z` / `vX.Y.Z-rc.N` 标签后，[Desktop checks](../.github/workflows/desktop-checks.yml) 和 [Desktop release](../.github/workflows/release.yml) 会一起启动。也可在 Actions 中手动运行这两项。手动发布会在发布时为仍处于 `master` 顶端的提交创建标签。发布只收录同一提交已经通过检查的平台。某一端检查或打包失败时，其余已就绪平台仍会先发布；已上传的安装包不会被替换。缺失平台会在后续重试成功后自动补进同一发布页。完整版本不会被覆盖。平时推送到 `master` 不会启动六端检查。
 
 发布任务生成 Windows、macOS 和 Linux 的 x64 与 ARM64 安装包，Windows 另提供便携 ZIP，并写入 `latest.json` 和 SHA-256 校验文件。部分发布时，下载表和更新清单只包含已经上传的平台。正式版在附件齐全前不会标为 Latest。Windows 服务使用仓库 Secret `CLASH_BEE_SERVICE_KEY` 中独立生成的 32 字节签名种子（Base64），与本地调试身份分离。切勿将本机密钥上传到仓库。该签名只校验服务与客户端的配对关系，不替代操作系统代码签名。
@@ -74,11 +76,21 @@ root=$(mktemp -d) && test -d "$root" &&
 - [ ] 仅在需要验证转发时开启应用电源。通过单次请求显式指定测试回环代理，目标仅限自建的 `127.0.0.1` 测试服务。核对连接、流量和日志，停止后确认测试端口释放，既有代理保持原状。
 - [ ] 验证中英文、深浅主题、窗口缩放、键盘焦点和弹窗取消。退出后只清理本轮临时目录，关闭测试终端。
 
+### Windows 托盘面板隔离测试
+
+在项目根目录运行 `pnpm run dev`。另开 PowerShell，使用新的空目录运行以下测试。测试直接调用面板窗口入口，验证离线选点、模式切换、失焦、Esc、重新打开和设置跳转，不注册系统托盘。
+
+```powershell
+$env:CLASH_BEE_TEST_DIR = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
+cargo test --locked --manifest-path src-tauri/Cargo.toml native_quick_panel -- --ignored
+```
+
 ## 桌面集成另测
 
 隔离模式会跳过托盘、全局快捷键和登录自启动注册。以下项目仅在可还原快照的独立测试虚拟机中执行，使用全新账户且不设置 `CLASH_BEE_TEST_DIR`，保持系统代理、TUN 和应用电源关闭。结束后恢复虚拟机快照。
 
 - [ ] 三端验证关闭到托盘、恢复窗口、显式退出、窗口快捷键冲突与解除、登录自启动开关和重新登录。托盘不可用时确认不会把窗口隐藏到无法恢复。
+- [ ] 左键恢复主窗口，右键打开快捷面板。Linux 的 KSNI 托盘通过右键菜单中的「快捷面板」进入。核对不同缩放和副屏定位、失焦收起、Esc 返回和主题语言同步。点击面板底部「退出 Clash Bee」应退出整个应用，不受关闭到托盘设置影响。
 - [ ] 新配置默认开启关闭到托盘，旧版已保存的关闭选择保持不变。开机自启动和静默启动默认关闭。
 - [ ] 用隔离的本地订阅验证手动启动与登录启动都恢复退出前的电源状态。关闭到托盘时连接保持不变，显式断开后退出不再重连。旧配置只有 `connectionEnabled` 时保持断开。
 - [ ] 开启自启动后可设置静默启动。覆盖旧版已开启自启动的场景，重新登录时确认主窗口无闪现、托盘可恢复，手动启动仍显示主窗口。

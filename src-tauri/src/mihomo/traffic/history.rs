@@ -42,6 +42,8 @@ fn port(value: &Value) -> String {
 /// 每个内核独占计数基线，写入失败时等待下次采样重试。
 #[derive(Default)]
 pub(super) struct Recorder {
+    /// 仅在本次采样成功后推进探针窗口，避免事务重试重复计量。
+    pub(super) observations: super::probe::Shared,
     baseline: Baseline,
     /// 与当前内核共享不可变索引，历史记录永远使用采集时的规则。
     hits: std::sync::Arc<super::Index>,
@@ -114,12 +116,17 @@ impl Recorder {
                 archive.record_speed(h.up, h.down, elapsed);
             }
             archive.failed = false;
-            self.baseline = batch.next;
+            self.baseline = std::mem::take(&mut batch.next);
             self.active = next;
             self.last_seen = now;
             Ok(())
         });
         FAILED.store(result.is_err(), Ordering::Relaxed);
+        if result.is_ok()
+            && let Ok(mut recent) = self.observations.lock()
+        {
+            recent.record(snapshot, &batch.amounts, std::time::Instant::now(), clear);
+        }
         result
     }
 
@@ -324,6 +331,12 @@ pub(crate) struct Filter {
     page: u32,
     snapshot: Option<i64>,
     flow: bool,
+    /// 回放只读连接的存续区间，不使用小时累计流量。
+    replay: bool,
+    /// 仅返回整段时间轴的峰值，不读取应用、域名等连接明细。
+    replay_overview: bool,
+    /// 指定回放窗口或明细分段的起点（毫秒）。首次进入时按筛选结果定位。
+    replay_start: Option<i64>,
     /// 历史列表打开分流时跨页汇总进程与出口，无需返回每个目标域名。
     routing: bool,
     /// 品牌别名由界面统一解析，只作为参数参与查询。
@@ -342,6 +355,9 @@ fn open_reader(local: &Path) -> Result<Option<Connection>> {
         .map_err(|_| STORAGE)?;
     Ok(Some(db))
 }
+
+mod replay;
+pub(crate) mod sandbox;
 
 /// 按历史保留期对连接去重，跨小时仅累加窗口内的上下行增量。无法唯一匹配的行返回空值。
 pub(crate) fn rule_stats(
@@ -454,7 +470,8 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
     // 避免每次翻页都对整个保留窗口的小时分段做两次分组。
     let start = cutoff.max(f.start.unwrap_or(0));
     let end = f.end.unwrap_or(i64::MAX);
-    let whole = f.start.is_none()
+    let whole = !f.replay
+        && f.start.is_none()
         && f.end.is_none()
         && start % 3_600_000 == 0
         && !tx.query_row(
@@ -475,7 +492,7 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
     let dns = "process='' AND source='' AND source_port IN ('','0') AND app_id=''";
     let product = format!("CASE WHEN {dns} AND product='' THEN '内核 DNS' ELSE product END");
     let app_id = format!("CASE WHEN {dns} THEN 'core:dns' ELSE app_id END");
-    let predicate = format!(" FROM {source} WHERE seq<=?3
+    let conditions = format!("seq<=?3
       AND (?4='' OR network=?4) AND (?5='' OR route=?5)
       AND (?6='' OR instr(lower(process),lower(?6)) OR instr(lower(product),lower(?6))
         OR instr(lower(host||':'||port),lower(?6)) OR instr(ip,?6) OR instr(source||':'||source_port,?6)
@@ -485,6 +502,84 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         OR (app_id LIKE 'brand:%' AND instr(substr(app_id,7),lower(?6)))
         OR ((app_id='core:dns' OR ({dns}))
           AND (instr('内核 dns',lower(?6)) OR instr('core dns',lower(?6)) OR instr('core:dns',lower(?6)))))");
+    let aliases = json!(f.aliases).to_string();
+    if f.replay {
+        // 上界只限制建立时间，允许跨窗口、跨日的长连接在回放时继续出现。
+        // 优先从最近的观测记录定位，再排序窗口内的结果，避免为开始时间排序扫描所有旧连接。
+        let predicate = format!(
+            "FROM connections INDEXED BY history_seen
+             WHERE seen>=?1 AND started<?2 AND started<=seen AND {conditions}"
+        );
+        let args = |lo: i64, hi: i64| {
+            (
+                lo,
+                hi,
+                snapshot,
+                &f.protocol,
+                &f.route,
+                f.query.trim(),
+                &aliases,
+            )
+        };
+        let limit = end.min(chrono::Utc::now().timestamp_millis().saturating_add(1));
+        if start >= limit {
+            return Ok(json!({"rows":[],"snapshot":snapshot,"failed":failed}));
+        }
+        // 自选范围只限制在保留期内，十分钟是默认回放长度和每次明细的最大跨度。
+        const WINDOW: i64 = 600_000;
+        let (lo, hi) = if let Some(at) = f.replay_start {
+            let lo = at.max(start);
+            if lo >= limit {
+                return Ok(json!({"rows":[],"snapshot":snapshot,"failed":failed}));
+            }
+            let hi = if f.replay_overview {
+                limit
+            } else {
+                (lo + WINDOW).min(limit)
+            };
+            (lo, hi)
+        } else {
+            let latest: Option<i64> = tx.query_row(
+                &format!("SELECT max(seen) {predicate}"),
+                args(start, limit),
+                |row| row.get(0),
+            )?;
+            let hi = latest.map_or(limit, |ms| ms.saturating_add(1).min(limit));
+            let lo = ((hi - 1) / 1000 * 1000 - WINDOW + 1000).max(start);
+            (lo, hi)
+        };
+        if f.replay_overview {
+            // 沿已有观测时间索引逆序扫描，只传少量峰值。后续分段共享这个最大记录序号。
+            let mut statement = tx.prepare(&format!(
+                "SELECT started,seen {predicate} ORDER BY seen DESC"
+            ))?;
+            let mut cursor = statement.query(args(lo, hi))?;
+            let mut overview = replay::Overview::new(lo, hi);
+            while let Some(row) = cursor.next()? {
+                overview.observe(row.get(0)?, row.get(1)?);
+            }
+            return Ok(overview.finish(snapshot, failed));
+        }
+        let sql = format!(
+            "SELECT seq,started,seen,process,{product},{app_id},host,node,network
+             {predicate} ORDER BY started DESC,seq DESC"
+        );
+        let mut stmt = tx.prepare(&sql)?;
+        let mut cursor = stmt.query(args(lo, hi))?;
+        let mut rows = Vec::new();
+        while let Some(row) = cursor.next()? {
+            let text = |i| row.get::<_, String>(i);
+            rows.push(json!({
+                "id":row.get::<_, i64>(0)?, "started":row.get::<_, i64>(1)?,
+                "seen":row.get::<_, i64>(2)?, "process":text(3)?, "product":text(4)?,
+                "appId":text(5)?, "host":text(6)?, "node":text(7)?, "network":text(8)?
+            }));
+        }
+        let mut result = json!({"snapshot":snapshot,"failed":failed,"start":lo,"end":hi});
+        result["rows"] = Value::Array(rows);
+        return Ok(result);
+    }
+    let predicate = format!(" FROM {source} WHERE {conditions}");
     let args = params![
         start,
         end,
@@ -492,7 +587,7 @@ fn scan(db: &Connection, f: Filter, cutoff: i64, failed: bool) -> rusqlite::Resu
         f.protocol,
         f.route,
         f.query.trim(),
-        json!(f.aliases).to_string()
+        aliases
     ];
     let summary = format!(
         "SELECT count(*),coalesce(sum(received),0),coalesce(sum(sent),0),

@@ -25,6 +25,8 @@ const props = defineProps<{
   rows: Row[]
   paused: boolean
   history?: boolean
+  /** 回放只允许追踪路径，不展示字节数、方向切换或编辑入口。 */
+  replay?: boolean
   routing?: string
   routes?: Record<string, AppRoute>
   saving?: boolean
@@ -38,7 +40,9 @@ const direction = defineModel<Direction>('direction', { required: true })
 const canvas = ref<HTMLElement>()
 const { width, height } = useElementSize(canvas)
 const visibility = useDocumentVisibility()
-const graph = computed(() => buildFlow(props.rows, direction.value, width.value, height.value))
+const graph = computed(() =>
+  buildFlow(props.rows, props.replay ? 'connections' : direction.value, width.value, height.value),
+)
 /** 两侧独立滚动，只重绘可见分支，统计仍使用所有筛选结果。 */
 const scroll = ref({ app: 0, host: 0 })
 const viewport = computed(() => visibleFlow(graph.value, scroll.value.app, scroll.value.host))
@@ -95,6 +99,7 @@ function nodeTitle(node: FlowNode) {
   const title = node.processes
     ? label(node) + ' (' + [...node.processes.keys()].join(', ') + ')'
     : label(node)
+  if (props.replay) return title + ' · ' + count(node.count, '连接')
   return [title, count(node.count, '连接'), '↓ ' + amount(node.down), '↑ ' + amount(node.up)].join(' · ')
 }
 
@@ -106,7 +111,7 @@ watch(graph, ({ nodes }) => {
 
 /** 实时和历史应用共用入口，未知进程、出口和目标只固定路径。 */
 function editable(node: FlowNode) {
-  return node.column === 'app' && !!node.appId && !!node.processes?.size
+  return !props.replay && node.column === 'app' && !!node.appId && !!node.processes?.size
 }
 
 /** 面板关闭时解除对应的路径高亮，保留单独选中的出口和目标。 */
@@ -121,7 +126,7 @@ function toggle(node?: FlowNode) {
   const id = node?.id ?? ''
   pinned.value = pinned.value === id ? '' : id
   hover.value = ''
-  emit('route', node && editable(node) && pinned.value ? node.appId : undefined)
+  if (!props.replay) emit('route', node && editable(node) && pinned.value ? node.appId : undefined)
 }
 
 /** 长域名优先保留末两段以方便辨认，分段仅用于省略显示，不参与流量归并。 */
@@ -167,13 +172,14 @@ const summary = computed(() => {
     class="flow"
     :class="{
       frozen: paused || visibility !== 'visible',
-      both: direction === 'both',
+      replay,
+      both: !replay && direction === 'both',
       dense: graph.dense,
     }"
     @keydown.esc="toggle()"
   >
     <div class="flow-scroll">
-      <div class="flow-bar">
+      <div v-if="!replay" class="flow-bar">
         <h2>
           <ChartNoAxesColumn :size="17" />{{
             history ? t('历史流向', 'Historical flow') : t('流量分布', 'Traffic flow')
@@ -288,13 +294,14 @@ const summary = computed(() => {
                   <span v-for="(part, index) in hostParts(node.name)" :key="index">{{ part }}</span>
                 </b>
                 <b v-else>{{ label(node) }}</b>
-                <small :class="{ inactive: !node.rate }">
+                <small v-if="!replay" :class="{ inactive: !node.rate }">
                   <span v-for="key in directions" :key="key" :class="key">
                     <i>{{ key === 'down' ? '↓' : '↑' }}</i> {{ amount(node[key]) }}
                   </span>
                 </small>
               </span>
-              <template v-if="editable(node)">
+              <span v-if="replay" class="node-count">{{ node.count }}</span>
+              <template v-else-if="editable(node)">
                 <Pin v-if="routes?.[node.appId!]" class="route-mark pinned" :size="13" />
                 <ChevronRight v-else class="route-mark" :size="14" />
               </template>
@@ -328,7 +335,7 @@ const summary = computed(() => {
         </div>
       </div>
     </div>
-    <div class="flow-footer">
+    <div v-if="!replay" class="flow-footer">
       <Waypoints :size="16" />
       <span v-if="selected" class="selection">
         <b>{{ label(selected) }}</b> · {{ count(selected.count, '连接') }} · ↓

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useRuleDrag } from './useRuleDrag'
 import { useElementSize } from '@vueuse/core'
 import { Cloud, GripVertical, Search } from '@lucide/vue'
 import { t } from '@/lib/i18n'
@@ -37,55 +38,9 @@ const windowed = computed(() =>
 const sortable = computed(
   () => props.rules && !filter.value && !search.value && !props.busy && !props.dirty,
 )
-const drag = ref<{ id: string; y: number; origin: number; pointer: number; slot: number }>()
-let frame = 0
-
-/** 使用控件内部坐标换算插入点，不依赖可能被桌面文件拖放拦截的 HTML5 拖动。 */
-function locate() {
-  const box = list.value
-  const state = drag.value
-  if (!box || !state) return
-  if (state.slot === -1 && Math.abs(state.y - state.origin) < 4) {
-    frame = requestAnimationFrame(locate)
-    return
-  }
-  const y = state.y - box.getBoundingClientRect().top
-  const step = y < 28 ? -8 : y > box.clientHeight - 28 ? 8 : 0
-  if (step) box.scrollTop += step
-  state.slot = Math.min(props.rows.length, Math.max(0, Math.round((box.scrollTop + y) / size)))
-  frame = requestAnimationFrame(locate)
-}
-
-/** 始终由滚动容器捕获指针，虚拟列表回收起始行后仍可继续跨屏拖动。 */
-function start(event: PointerEvent, id: string) {
-  if (!sortable.value || !list.value || event.button || drag.value) return
-  event.preventDefault()
-  list.value.setPointerCapture(event.pointerId)
-  drag.value = { id, y: event.clientY, origin: event.clientY, pointer: event.pointerId, slot: -1 }
-  locate()
-}
-
-/** 按松开位置选择下一条未删除规则。移动到自身两侧都不写入增强。 */
-function drop(event: PointerEvent) {
-  const state = drag.value
-  if (!state || state.pointer !== event.pointerId) return
-  state.y = event.clientY
-  cancelAnimationFrame(frame)
-  locate()
-  cancel()
-  if (!sortable.value || state.slot < 0) return
-  const before = props.rows.slice(state.slot).find((row) => row.order)?.item.id ?? null
-  const index = props.rows.findIndex((row) => row.item.id === state.id)
-  const next = props.rows.slice(index + 1).find((row) => row.order)?.item.id ?? null
-  if (before !== state.id && before !== next) emit('move', state.id, before)
-}
-
-/** 取消、切换视图或卸载时结束边缘滚动。 */
-function cancel() {
-  cancelAnimationFrame(frame)
-  drag.value = undefined
-}
-onScopeDispose(cancel)
+const { drag, start, drop, cancel } = useRuleDrag(
+  list, computed(() => props.rows), sortable, () => size, (id, before) => emit('move', id, before),
+)
 watch([search, filter], () => {
   if (list.value) list.value.scrollTop = 0
   top.value = 0

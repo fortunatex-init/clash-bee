@@ -2,11 +2,7 @@
 use super::{Result, Storage, begin_change, document_json};
 use crate::mihomo::proxy::preview as core;
 use serde_json::{Value, json};
-use std::{
-    collections::{HashMap, VecDeque},
-    fs,
-    io::ErrorKind,
-};
+use std::collections::{HashMap, VecDeque};
 use uuid::Uuid;
 
 const MASK: &str = "••••";
@@ -303,12 +299,8 @@ fn invalid(target: &str, bytes: &[u8], reveal: bool, message: &str) -> Value {
 pub(super) fn inspect(storage: &Storage, id: Uuid, validate: bool, reveal: bool) -> Result<Value> {
     let (raw, local) = {
         let _guard = begin_change()?;
-        let raw = fs::read(storage.profile(id)).map_err(|_| "无法读取订阅文件")?;
-        let local = match fs::read(storage.selection(id)) {
-            Ok(data) => data,
-            Err(e) if e.kind() == ErrorKind::NotFound => vec![],
-            Err(_) => return Err("无法读取本地配置".into()),
-        };
+        let raw = storage.raw(id)?;
+        let local = storage.override_bytes(id)?.unwrap_or_default();
         (raw, local)
     };
     let cloud = match document_json(&raw) {
@@ -374,6 +366,7 @@ pub(super) fn inspect(storage: &Storage, id: Uuid, validate: bool, reveal: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     /// 合成订阅覆盖凭据、注释和 YAML 锚点；预览不得改动原文或落盘写入合并结果。
     #[test]
     fn read_only_merge_and_mask() {

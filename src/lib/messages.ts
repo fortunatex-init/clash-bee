@@ -1,11 +1,16 @@
 /** 界面和受控错误文案以简体中文为键，订阅名称和配置值不在字典中替换。 */
 export const english: Readonly<Record<string, string>> = {
+  '当前订阅已切换，请重新打开规则沙盘': 'The subscription changed. Reopen the rule sandbox.',
+  '规则已变化，请刷新后重试': 'Rules changed. Refresh and try again.',
+  请检查待测规则和插入位置: 'Check the proposed rule and insertion position.',
+  请输入有效域名: 'Enter a valid domain.',
+  不支持的沙盘条件: 'Unsupported sandbox condition.',
   备份格式无效或版本不受支持: 'Invalid backup or unsupported format version.',
   密码错误或备份已损坏: 'Incorrect password or damaged backup.',
   无法加密配置备份: 'Could not encrypt this backup.',
   请输入备份密码: 'Enter the backup password.',
   '本地配置已更新，请重新预览备份': 'Your local settings changed. Preview the backup again.',
-  '请先关闭 Clash Bee 代理再恢复备份': 'Switch off the Clash Bee proxy before restoring.',
+  '请先在运行概览中停止内核，再恢复备份': 'Stop the core in Overview before restoring a backup.',
   未找到有效的客户端版本: 'No client release found.',
   暂未发布正式版: 'No stable release yet.',
   '无法检查客户端更新，请检查网络或稍后重试':
@@ -109,6 +114,16 @@ export const english: Readonly<Record<string, string>> = {
   请先导入订阅: 'Import a profile first.',
   隔离测试仅允许回环地址: 'Isolated tests only support loopback addresses.',
   无法创建检测请求: 'Could not start the service check.',
+  检测服务不存在: 'This service no longer exists.',
+  '订阅已切换，请重新测试': 'The subscription changed. Run the test again.',
+  无法在隔离内核中加载此节点: 'Could not load this proxy in the isolated core.',
+  无法读取代理集合缓存: 'Could not read the cached proxy provider.',
+  '未找到可用的物理出口网卡，已跳过测试': 'No active physical network interface found. Test skipped.',
+  '临时内核未确认物理出口网卡，已跳过测试': 'The isolated core did not confirm the physical network interface. Test skipped.',
+  已停止测试: 'Test stopped.',
+  服务检测标识无效或重复: 'Invalid or duplicate service ID.',
+  服务名称不能为空或包含控制字符: 'Service names cannot be empty or contain control characters.',
+  '服务检测地址无效，请填写不含凭据和片段的 HTTP 或 HTTPS 地址': 'Enter an HTTP or HTTPS address without credentials or a fragment.',
   内核未启动: 'The core is not running.',
   '无法连接本机内核，请重启内核': 'Could not connect to the local core. Restart the core.',
   'Mihomo 无法加载本批节点配置': 'Mihomo could not load the nodes in this batch.',
@@ -153,7 +168,15 @@ export const english: Readonly<Record<string, string>> = {
   本地设置: 'Local settings',
   跟随订阅: 'Use subscription',
   搜索代理组或节点: 'Search groups or nodes',
-  '搜索分组、节点或协议': 'Search groups, nodes, or protocols',
+  '搜索分组、节点、别名、备注或协议': 'Search groups, nodes, aliases, notes or protocols',
+  '搜索节点、别名或备注': 'Nodes, aliases or notes',
+  '节点备注最多 20 个字': 'Node notes are limited to 20 characters.',
+  编辑别名与备注: 'Edit alias and note',
+  节点原名: 'Original name',
+  别名: 'Alias',
+  备注: 'Note',
+  留空使用节点原名: 'Leave blank to use the original name',
+  填写用途或使用体验: 'What do you use this node for?',
   未选择: 'Not selected',
   自动策略: 'Automatic',
   排序: 'Sort by',
@@ -197,7 +220,7 @@ export const english: Readonly<Record<string, string>> = {
   选择代理节点: 'Choose a proxy',
   已开启: 'Enabled',
   已关闭: 'Disabled',
-  连接开关: 'Connection switch',
+  内核开关: 'Core switch',
   快捷设置: 'Quick settings',
   打开设置: 'Open settings',
   系统代理: 'System proxy',
@@ -209,22 +232,24 @@ export const english: Readonly<Record<string, string>> = {
     'Could not restore the system proxy. Check the network settings.',
   '系统代理已指向该端口，请检查其他代理程序':
     'The system proxy already points to this port. Check other proxy clients.',
-  '请先自行关闭其他代理，或在系统设置中关闭代理后再连接':
-    'Close the other proxy app, or turn off the system proxy in system settings, then connect again.',
+  '请关闭其他代理程序或在系统设置中关闭系统代理，然后重试':
+    'Close the other proxy app or turn off the system proxy in system settings, then try again.',
   '系统代理需要处理': 'System proxy needs attention',
-  '连接前确认': 'Confirm before connecting',
+  '接管系统代理前确认': 'Confirm system proxy takeover',
   '手动处理': 'Handle manually',
   '自动处理': 'Handle automatically',
   '检测到系统代理已经指向本次要使用的端口。可能是上次没有正常退出，或其他代理程序留下的设置。':
-    'The system proxy already points to the port this connection will use. It may be left over from an earlier session or another proxy app.',
-  '自动处理会由 Clash Bee 接管当前系统代理，断开后再关闭。手动处理不会改动系统设置，需要你先关闭其他代理程序后再连接。':
-    'Automatic handling lets Clash Bee take over the current system proxy and turn it off after disconnecting. Manual handling leaves system settings unchanged, so close the other proxy app before connecting again.',
+    'The system proxy already points to the port Clash Bee will use. It may be left over from an earlier session or another proxy app.',
+  '自动处理会让 Clash Bee 接管系统代理，并在停止内核时关闭系统代理。手动处理会保留当前设置，请先关闭其他代理程序或系统代理，然后重试。':
+    'Automatic handling lets Clash Bee take over the system proxy and turn it off when the core stops. Manual handling leaves your settings unchanged. Close the other proxy app or turn off the system proxy, then try again.',
   '系统代理需要可用的混合端口或 HTTP 端口': 'The system proxy requires a mixed or HTTP port.',
+  '服务检测需要可用的本机 HTTP 或混合端口': 'Service checks require an available local HTTP or mixed port.',
   内核接口参数无效: 'Invalid core API parameters.',
   内核接口请求超时: 'The core API timed out.',
   内核接口暂时不可用: 'The core API is unavailable.',
   内核拒绝了本次操作: 'The core rejected this operation.',
   未找到指定的内核资源: 'The requested core resource was not found.',
+  无法访问节点测速历史: 'Could not access the node test history.',
   内核返回了无效数据: 'The core returned an invalid response.',
   内核响应过大: 'The core response is too large.',
   '请在内核启动时启用 debug 日志': 'Start the core with debug logging enabled.',
@@ -251,8 +276,8 @@ export const english: Readonly<Record<string, string>> = {
   '当前系统不支持 Windows 服务': 'Windows services are unavailable on this system.',
   '服务需要管理员权限，请重新安装系统服务':
     'Administrator privileges are required. Reinstall the system service.',
-  '卸载将断开正在使用的 TUN 连接。下次开启 TUN 时需要重新安装服务。':
-    'Uninstalling disconnects any active TUN session. You will need to reinstall the service next time you enable TUN.',
+  '如果正在使用 TUN，卸载服务会停止内核，中断所有经 Bee 转发的连接。下次开启 TUN 需重新安装服务。':
+    'If TUN is active, uninstalling the service stops the core and interrupts all connections routed through Bee. Reinstall the service to use TUN again.',
   '首次使用 TUN 需要安装 Windows 系统服务。请在系统弹窗中确认，之后可用普通权限启动 Clash Bee。':
     'TUN requires a Windows service. Approve the installation when prompted, then run Clash Bee as a standard user.',
   '当前 TUN 服务需要更新或修复，期间会短暂断开 TUN 连接。':
@@ -262,20 +287,27 @@ export const english: Readonly<Record<string, string>> = {
   '系统服务已停止，启动后才能使用 TUN。': 'Start the stopped service to use TUN.',
   '重启服务会短暂断开 TUN 连接，随后自动恢复。':
     'TUN will briefly disconnect and reconnect when the service restarts.',
-  '服务随 Windows 启动，只有开启 TUN 并连接时才会接管流量。':
-    'The service starts with Windows. Traffic is routed only when you connect with TUN enabled.',
+  '服务随 Windows 启动。只有内核运行且启用 TUN 时，虚拟网卡才会转发流量。':
+    'The service starts with Windows. The virtual adapter routes traffic only when the core is running and TUN is enabled.',
   '内核实例已切换，请重试': 'The core session changed. Try again.',
   'TUN 未能启用，请检查网卡权限及其他 VPN 的路由冲突':
     'TUN could not start. Check adapter permissions and other VPN routes.',
+  'Linux TUN 授权失败，请检查 setpriv、桌面认证代理或免密 sudo 权限':
+    'Linux TUN authorization failed. Check setpriv, the desktop authentication agent, or passwordless sudo.',
+  '当前 Linux 环境限制了 CAP_NET_ADMIN，无法授权 TUN':
+    'This Linux environment restricts CAP_NET_ADMIN. TUN authorization is unavailable.',
+  'TUN 未能启用，Mihomo 缺少创建虚拟网卡所需的 CAP_NET_ADMIN 权限':
+    'TUN could not start. Mihomo needs CAP_NET_ADMIN to create a virtual network interface.',
   'TUN 未能关闭，请检查内核状态': 'Could not disable TUN. Check the core status.',
   无法接管当前桌面的代理设置: 'Cannot access the proxy settings on this desktop.',
+  '无法打开文件保存窗口，请检查桌面会话': 'Could not open the save dialog. Check your desktop session.',
+  '未找到 gsettings 或 dconf，无法读取桌面代理设置': 'Cannot read desktop proxy settings. Neither gsettings nor dconf was found.',
   '当前系统代理已启用认证，请先检查代理设置':
     'The current system proxy uses authentication. Check its settings first.',
   查看代理模式的设置来源: 'View proxy mode source',
   实时流量: 'Live traffic',
   下载: 'Download',
   上传: 'Upload',
-  '当前未连接，暂无流量数据': 'Disconnected. No traffic data yet.',
   搜索规则: 'Search rules',
   搜索规则或策略: 'Search rules or policies',
   顺序: 'Order',
@@ -415,6 +447,18 @@ export const english: Readonly<Record<string, string>> = {
   无法定位应用配置目录: 'Could not find the app configuration directory.',
   无法定位本机应用数据目录: 'Could not find the local app data directory.',
   无法读取订阅文件: 'Could not read the subscription file.',
+  '请先在运行概览中启动内核，再通过 Bee 代理下载订阅': 'Start the core in Overview before downloading through Bee proxy.',
+  '请为 Bee 代理启用本机混合端口或 HTTP 端口': 'Enable a local mixed or HTTP port for Bee proxy.',
+  更新方式: 'Update via',
+  'Bee 代理': 'Bee proxy',
+  自定义: 'Custom',
+  '不使用系统代理，直接请求订阅地址。': 'Request the profile without using the system proxy.',
+  '通过 Bee 的本机 HTTP 或混合端口下载，按当前规则或模式分流。端口不可用时不会改用直连。': 'Use Bee’s local HTTP or mixed port. Routing follows the current mode and rules. No direct fallback if the port is unavailable.',
+  '到期时若 Bee 代理不可用，待内核运行且本机 HTTP 或混合端口可用后补更新一次。': 'If Bee proxy is unavailable when an update is due, it runs once when the core is running and a local HTTP or mixed port is available.',
+  '仅在手动点击更新时下载订阅。': 'Only update this profile manually.',
+  '订阅未指定周期，暂不自动更新。': 'No interval provided. Automatic updates are inactive.',
+  '无法加密或解密本地订阅，请检查系统账户和密钥存储': 'Cannot protect or unlock this profile. Check your system account and key store.',
+  '下载期间订阅已变更，请重试': 'The profile changed during download. Please try again.',
   本地配置格式不正确: 'Invalid local configuration format.',
   无法读取本地配置: 'Could not read the local configuration.',
   无法确定数据目录: 'Could not locate the data directory.',

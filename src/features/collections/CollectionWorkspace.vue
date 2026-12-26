@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref, shallowRef } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import {
+  ArrowLeft,
+  FlaskConical,
+  Split,
+  ScanLine,
+  ListOrdered,
+  Layers,
+  GitBranch,
   ArrowDown,
   ArrowUp,
   Check,
@@ -16,27 +23,67 @@ import {
 import { t } from '@/lib/i18n'
 import {
   loadCollections,
+  ruleIndex,
+  ruleDetail,
+  type RuleIndex,
+  type CollectionItem,
   saveCollection,
   type CollectionView,
   type CollectionChange,
   type Section,
 } from '@/services/enhancements'
-import { policyNames, rowsFor, sourceLabel } from './model'
+import { onBeforeRouteLeave } from 'vue-router'
+import type { Subscription } from '@/types/subscription'
+import RuleTable from '@/features/rules/RuleTable.vue'
+import RuleSimulation from '@/features/rules/RuleSimulation.vue'
+import RuleSandbox from '@/features/rules/RuleSandbox.vue'
+import RuleConflicts from '@/features/rules/RuleConflicts.vue'
+import { Button } from '@/components/ui/button'
+import { withBuiltinPolicies, policyNames, rowsFor, sourceLabel } from './model'
 import CollectionList from './CollectionList.vue'
 import RuleFields from './RuleFields.vue'
 import ObjectFields from './ObjectFields.vue'
 import ProviderFields from './ProviderFields.vue'
 import SubRuleFields from './SubRuleFields.vue'
 
-const props = defineProps<{ id: string; name: string; rules?: boolean }>()
+const props = defineProps<{ id: string; name: string; profile?: Subscription }>()
 const emit = defineEmits<{ close: [] }>()
-const view = shallowRef<CollectionView>()
-const section = ref<Section>(props.rules ? 'rules' : 'proxies')
+const view = shallowRef<CollectionView | RuleIndex>()
+/** 敏感明细仅属于当前打开的侧栏，不合入列表和全局订阅。 */
+const detail = shallowRef<CollectionItem>()
+const table = ref<InstanceType<typeof RuleTable>>()
+/** 打开诊断结果中的规则时保留工具上下文，关闭侧栏时清空。 */
+const tool = ref<'test' | 'check'>()
+/** 沙盘只复制新增草稿，返回时保留原编辑器、筛选和翻页状态。 */
+const sandbox = shallowRef<{ raw: string; position: number }>()
+
+/** 独立推演默认从首位观察完整影响，新增草稿沿用编辑器指定的顺序。 */
+function openSandbox() {
+  const creating = mainRules.value && adding.value
+  try {
+    const raw = creating ? form.value?.value() : ''
+    sandbox.value = { raw: typeof raw === 'string' ? raw : '', position: creating ? position.value : 1 }
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : t('请输入规则', 'Enter a rule.')
+  }
+}
+const editing = computed(() => !!selected.value || adding.value)
+const icons = [ListOrdered, Layers, GitBranch]
+
+/** 分流摘要只包含三类规则，节点工作区仍然使用完整配置。 */
+function records(snapshot: CollectionView | RuleIndex | undefined, key: Section) {
+  const sections: Partial<CollectionView> | undefined = snapshot
+  return sections?.[key] ?? []
+}
+const counts = computed(() => tabs.value.map(tab =>
+  records(view.value, tab.id).reduce((n, item) => n + Number(item.source !== 'deleted'), 0),
+))
+const section = ref<Section>(props.profile ? 'rules' : 'proxies')
 /** 两个入口各自保留三类相关配置，只有主规则使用列表级拖放和插入顺序。 */
 const tabs = computed(() =>
-  props.rules
+  props.profile
     ? ([
-        { id: 'rules', label: t('分流规则', 'Rules') },
+        { id: 'rules', label: t('主规则', 'Rules') },
         { id: 'rule-providers', label: t('规则集合', 'Providers') },
         { id: 'sub-rules', label: t('子规则', 'Sub-rules') },
       ] as const)
@@ -51,7 +98,7 @@ const mainRules = computed(() => section.value === 'rules')
 
 /** 只从未删除项读取名称，提供者地址和密钥不进入候选列表。 */
 function names(section: Section) {
-  return (view.value?.[section] ?? []).flatMap((item) =>
+  return records(view.value, section).flatMap((item) =>
     item.source !== 'deleted' && typeof item.value !== 'string' && typeof item.value.name === 'string'
       ? [item.value.name]
       : [],
@@ -60,9 +107,12 @@ function names(section: Section) {
 const proxyProviders = computed(() => names('proxy-providers'))
 const ruleProviders = computed(() => names('rule-providers'))
 const subRules = computed(() => names('sub-rules'))
-const rows = computed(() => rowsFor(view.value?.[section.value] ?? [], section.value))
+const rows = computed(() => rowsFor(records(view.value, section.value), section.value))
 const available = computed(() => rows.value.filter((row) => row.order))
-const policies = computed(() => (view.value ? policyNames(view.value) : []))
+const policies = computed(() => {
+  if (props.profile) return withBuiltinPolicies([...props.profile.groups, ...props.profile.nodes].map(x => x.name))
+  return view.value && 'proxies' in view.value ? policyNames(view.value) : []
+})
 const changed = computed(() => rows.value.some((row) => row.item.source !== 'cloud'))
 const list = ref<InstanceType<typeof CollectionList>>()
 const form = ref<{
@@ -77,16 +127,22 @@ const epoch = ref(0)
 const position = ref(1)
 const error = ref('')
 const message = ref('')
-const confirm = shallowRef<{ text: string; label: string; action: () => void }>()
+const confirm = shallowRef<{ text: string; label: string; action: () => void; cancel?: () => void }>()
+const cancelButton = ref<HTMLButtonElement>()
+// 背景区域进入 inert 时焦点会丢失；聚焦取消按钮以保留键盘退出路径。
+watch(confirm, value => { if (value) cancelButton.value?.focus() }, { flush: 'post' })
 let disposed = false
 onScopeDispose(() => {
   disposed = true
+  detail.value = undefined
+  confirm.value?.cancel?.()
   view.value = undefined
 })
 const row = computed(() =>
   adding.value ? undefined : rows.value.find((r) => r.item.id === selected.value),
 )
-const item = computed(() => row.value?.item)
+const item = computed(() => detail.value ?? row.value?.item)
+const needsDetail = computed(() => props.profile && !mainRules.value && item.value && item.value.source !== 'deleted' && !detail.value)
 const data = computed(() => {
   if (item.value && typeof item.value.value !== 'string') return item.value.value
   if (section.value === 'sub-rules') return { name: '', rules: [] }
@@ -100,11 +156,66 @@ const origin = computed(() => {
 
 /** 切换条目时重建表单，保证明文可见状态、字段草稿和高级参数不会跨项复用。 */
 function select(id = '', create = false) {
+  detail.value = undefined
   adding.value = create
   dirty.value = create
   selected.value = id
   error.value = message.value = ''
   epoch.value++
+  if (needsDetail.value) void loadDetail()
+}
+
+/** 按选择读取一条完整明细；切换、关闭或重新加载后丢弃迟到的结果。 */
+async function loadDetail() {
+  const snapshot = view.value
+  const key = section.value
+  const token = epoch.value
+  if (!snapshot || (key !== 'rule-providers' && key !== 'sub-rules')) return
+  error.value = ''
+  try {
+    const value = await ruleDetail(props.id, key, selected.value, snapshot.revision)
+    if (!disposed && token === epoch.value && snapshot === view.value) detail.value = value
+  } catch (reason) {
+    if (!disposed && token === epoch.value)
+      error.value = reason instanceof Error ? reason.message : t('读取失败', 'Could not load configuration.')
+  }
+}
+
+/** 工具与编辑器占用同一侧栏。定位后仍保留原工具的输入和结果，方便返回。 */
+function showTool(next: 'test' | 'check') {
+  guard(() => {
+    section.value = 'rules'
+    select()
+    tool.value = next
+  })
+}
+
+/** 问题序号只对应未删除的主规则，不使用过滤后的行号。 */
+async function locate(position: number) {
+  if (busy.value || !mainRules.value) return
+  const target = available.value[position - 1]
+  if (!target) return
+  select(target.item.id)
+  await table.value?.reveal(target.item.id, true)
+}
+
+/** 分流页离开时同样保留原弹窗的放弃确认，取消后继续编辑当前草稿。 */
+onBeforeRouteLeave(() => {
+  if (!props.profile) return
+  if (busy.value || confirm.value) return false
+  if (!dirty.value) return
+  // 确认框属于原编辑器。离开沙盘前先恢复编辑器，防止确认框随工作区一起隐藏。
+  sandbox.value = undefined
+  return new Promise<boolean>((resolve) => {
+    guard(() => resolve(true))
+    if (confirm.value) confirm.value.cancel = () => resolve(false)
+  })
+})
+
+/** 取消确认也要结束等待中的路由跳转。 */
+function dismiss() {
+  confirm.value?.cancel?.()
+  confirm.value = undefined
 }
 
 /** 默认把新规则放在第一条兜底规则之前，用户可以直接调整位置。 */
@@ -118,7 +229,7 @@ function add() {
 
 /** 离开有改动的草稿前保留取消路径。 */
 function guard(action: () => void) {
-  if (busy.value) return
+  if (busy.value || confirm.value) return
   if (dirty.value)
     confirm.value = {
       text: t('放弃尚未保存的更改？', 'Discard unsaved changes?'),
@@ -129,7 +240,15 @@ function guard(action: () => void) {
 }
 /** 按 Esc 优先收起当前确认框，然后再处理未保存内容。 */
 function requestClose() {
-  if (confirm.value) confirm.value = undefined
+  if (sandbox.value) {
+    sandbox.value = undefined
+    return
+  }
+  if (confirm.value) dismiss()
+  else if (props.profile) guard(() => {
+    select()
+    tool.value = undefined
+  })
   else guard(() => emit('close'))
 }
 defineExpose({ requestClose })
@@ -141,16 +260,18 @@ function accept() {
   action?.()
 }
 
-/** 首次打开及手动重读都获取一次完整快照。错误信息由原生端脱敏。 */
+/** 分流页只读摘要；仅节点编辑弹窗加载完整快照。 */
 async function load() {
   if (busy.value) return
   error.value = message.value = ''
   busy.value = true
   try {
-    const current = await loadCollections(props.id)
+    const current = await (props.profile ? ruleIndex(props.id) : loadCollections(props.id))
     if (disposed) return
+    outdated.value = false
     view.value = current
-    select(rows.value[0]?.item.id)
+    tool.value = undefined
+    select(props.profile ? undefined : rows.value[0]?.item.id)
     if (selected.value) void list.value?.reveal(selected.value)
   } catch (reason) {
     error.value =
@@ -160,6 +281,16 @@ async function load() {
   }
 }
 onMounted(load)
+// 同一订阅自动更新时重读列表；有未保存草稿时保留旧版本，提交仍由原生端检查冲突。
+const outdated = ref(false)
+watch(() => props.profile?.rules, () => {
+  if (!props.profile || busy.value) return
+  if (dirty.value || confirm.value) outdated.value = true
+  else void load()
+})
+watch([dirty, confirm], () => {
+  if (!dirty.value && !confirm.value && outdated.value && !busy.value) void load()
+})
 
 /** 每次提交一个变更，后续操作只基于已验证的新版本。失败时保留当前输入。 */
 async function commit(change: Omit<CollectionChange, 'section'>) {
@@ -169,16 +300,27 @@ async function commit(change: Omit<CollectionChange, 'section'>) {
   busy.value = true
   try {
     const key = section.value
-    const next = await saveCollection(props.id, previous.revision, { ...change, section: key })
+    const submit = props.profile ? ruleIndex : saveCollection
+    const next = await submit(props.id, previous.revision, { ...change, section: key })
     if (disposed) return
     let id = change.id
     if (change.kind === 'add') {
-      const known = new Set(previous[key].map((item) => item.id))
-      id = next[key].find((item) => !known.has(item.id))?.id
+      const known = new Set(records(previous, key).map((item) => item.id))
+      id = records(next, key).find((item) => !known.has(item.id))?.id
     }
     view.value = next
-    select(next[key].some((item) => item.id === id) ? id : next[key][0]?.id)
-    if (selected.value) void list.value?.reveal(selected.value)
+    outdated.value = false
+    const entries = records(next, key)
+    const exists = entries.some((item) => item.id === id)
+    if (props.profile) {
+      const wasOpen = editing.value
+      const keep = exists && change.kind !== 'delete' && (wasOpen || change.kind !== 'move')
+      select(keep ? id : undefined)
+      if (exists && id && change.kind !== 'delete') await table.value?.reveal(id)
+    } else {
+      select(exists ? id : entries[0]?.id)
+      if (selected.value) void list.value?.reveal(selected.value)
+    }
     message.value = t('已保存', 'Saved')
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : t('保存失败', 'Could not save changes.')
@@ -219,10 +361,11 @@ function save() {
 
 /** 切换集合前先处理未保存的稿件。 */
 function switchSection(next: Section) {
-  if (section.value === next) return
+  if (section.value === next && !tool.value) return
   guard(() => {
     section.value = next
-    select(rows.value[0]?.item.id)
+    tool.value = undefined
+    select(props.profile ? undefined : rows.value[0]?.item.id)
   })
 }
 
@@ -278,15 +421,47 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
 </script>
 
 <template>
+  <RuleSandbox v-if="sandbox && profile && view" :profile :revision="view.revision" :initial="sandbox"
+    :policies @close="sandbox = undefined" />
   <div
+    v-show="!sandbox"
     class="ce-workspace"
+    :class="{ 'rules-workspace panel ce-host': profile }"
+    @keydown.esc="profile && !$event.defaultPrevented && requestClose()"
     @keydown.alt.up="shortcut($event, -1)"
     @keydown.alt.down="shortcut($event, 1)"
   >
-    <header class="ce-row" :inert="!!confirm">
+    <header v-if="profile" class="rule-header" :inert="!!confirm">
+      <div class="section-title">
+        <h2 :title="name"><Cloud :size="18" />{{ name }}</h2>
+        <div class="list-tools">
+          <Button variant="outline" :disabled="busy || !view || outdated" @click="openSandbox">
+            <Split />{{ t('规则沙盘', 'Rule sandbox') }}
+          </Button>
+          <Button variant="outline" :disabled="busy || !view" :aria-pressed="tool === 'test' && !editing" @click="showTool('test')">
+            <FlaskConical />{{ t('模拟测试', 'Simulate') }}
+          </Button>
+          <Button variant="outline" :disabled="busy || !view" :aria-pressed="tool === 'check' && !editing" @click="showTool('check')">
+            <ScanLine />{{ t('冲突检查', 'Check conflicts') }}
+          </Button>
+          <button class="reload" :disabled="busy" :title="t('重新读取', 'Reload')" :aria-label="t('重新读取', 'Reload')" @click="guard(load)">
+            <RefreshCw :size="16" :class="{ 'animate-spin': busy }" />
+          </button>
+        </div>
+      </div>
+      <div class="rule-tabs" role="group" :aria-label="t('配置类别', 'Configuration sections')">
+        <button v-for="(tab, i) in tabs" :key="tab.id" :aria-pressed="section === tab.id" :disabled="busy" @click="switchSection(tab.id)">
+          <component :is="icons[i]" :size="16" />{{ tab.label }}<small>{{ counts[i] }}</small>
+        </button>
+        <button class="reset" :disabled="!changed || dirty || busy" @click="ask('reset')">
+          <RotateCcw :size="14" />{{ t('恢复本分类', 'Restore section') }}
+        </button>
+      </div>
+    </header>
+    <header v-else class="ce-row" :inert="!!confirm">
       <PencilLine :size="18" />
       <h2 id="collection-title">
-        {{ rules ? t('编辑分流规则', 'Edit rules') : t('编辑代理配置', 'Edit proxy configuration') }}
+        {{ t('编辑代理配置', 'Edit proxy configuration') }}
       </h2>
       <span class="ce-muted ce-grow ce-cut">{{ name }}</span>
       <button
@@ -303,7 +478,20 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
       </button>
     </header>
     <div v-if="view" class="ce-body" :inert="!!confirm">
-      <div class="ce-rail">
+      <RuleTable
+        v-if="profile"
+        ref="table"
+        :rows
+        :section
+        :current="selected"
+        :busy
+        :dirty
+        :compact="editing || !!tool"
+        @add="guard(add)"
+        @choose="(r) => selected !== r.item.id && guard(() => select(r.item.id))"
+        @move="move"
+      />
+      <div v-else class="ce-rail">
         <div class="ce-tabs" role="group" :aria-label="t('配置类别', 'Configuration sections')">
           <button
             v-for="tab in tabs"
@@ -336,11 +524,18 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
           </button>
         </div>
       </div>
-      <div class="ce-content">
+      <aside v-if="profile && tool" v-show="!editing" class="tool-pane">
+        <RuleSimulation v-if="tool === 'test'" :profile @close="requestClose" @locate="locate" />
+        <RuleConflicts v-else :profile @close="requestClose" @locate="locate" />
+      </aside>
+      <div v-if="!profile || editing" class="ce-content" :class="{ 'rule-editor': profile }">
+        <button v-if="tool" class="tool-back" :disabled="busy" @click="showTool(tool)">
+          <ArrowLeft :size="15" />{{ tool === 'test' ? t('返回模拟测试', 'Back to simulation') : t('返回冲突检查', 'Back to conflicts') }}
+        </button>
         <template v-if="item || adding">
           <div class="ce-row ce-heading">
             <strong class="ce-grow ce-cut" :title="row?.title">{{
-              adding ? t('新增', 'New') + ' · ' + title : row?.title
+              adding ? t('新增', 'New') + ' · ' + title : (mainRules && row?.order ? '#' + String(row.order).padStart(2, '0') + ' · ' : '') + row?.title
             }}</strong>
             <span v-if="item" class="ce-badge"
               ><Cloud v-if="item.source === 'cloud'" :size="14" />{{ sourceLabel(item.source) }}</span
@@ -363,8 +558,14 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
                 <ArrowDown :size="15" />
               </button>
             </template>
+            <button v-if="profile" class="ce-icon" :disabled="busy" :aria-label="t('关闭', 'Close')" @click="requestClose"><X :size="16" /></button>
           </div>
-          <div :key="epoch" class="ce-scroll" :inert="busy">
+          <div v-if="needsDetail" class="ce-center">
+            <button v-if="error" class="ce-btn" @click="loadDetail">{{ t('重试', 'Retry') }}</button>
+            <LoaderCircle v-else class="animate-spin" :size="18" />
+          </div>
+          <div v-else :key="epoch" class="ce-scroll" :inert="busy">
+            <p v-if="mainRules && row?.order" class="usage-note">{{ table?.usage(row.order) }}</p>
             <p v-if="item?.source === 'deleted'" class="ce-muted">
               {{
                 t(
@@ -387,6 +588,9 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
                 :rule-providers="ruleProviders"
                 @change="dirty = true"
               />
+              <p v-if="typeof item?.original === 'string' && item.original !== item.value" class="ce-muted original-rule">
+                {{ t('订阅原值', 'Subscription value') }}　{{ item.original }}
+              </p>
             </template>
             <ProviderFields
               v-else-if="section === 'proxy-providers' || section === 'rule-providers'"
@@ -423,7 +627,7 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
               @change="dirty = true"
             />
           </div>
-          <div class="ce-row ce-footer">
+          <div v-if="!needsDetail" class="ce-row ce-footer">
             <button
               v-if="item && item.source !== 'deleted'"
               class="ce-btn ce-danger"
@@ -445,7 +649,7 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
               v-if="dirty"
               class="ce-btn"
               :disabled="busy"
-              @click="select(selected || rows[0]?.item.id)"
+              @click="select(selected || (profile ? undefined : rows[0]?.item.id))"
             >
               {{ t('取消', 'Cancel') }}
             </button>
@@ -468,7 +672,7 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
       <LoaderCircle v-if="busy" :size="22" class="animate-spin" />
       <button class="ce-btn" v-else @click="load">{{ t('重试', 'Retry') }}</button>
     </div>
-    <div class="ce-status ce-row" role="status">
+    <div v-if="!profile || error || message || editing" class="ce-status ce-row" role="status">
       <LoaderCircle v-if="busy" class="animate-spin" :size="14" />
       <span v-if="error" class="ce-danger">{{ error }}</span>
       <span v-else-if="message && !dirty">{{ message }}</span>
@@ -482,11 +686,11 @@ function ask(kind: 'reset' | 'delete' | 'restore') {
         )
       }}</span>
     </div>
-    <div v-if="confirm" class="ce-confirm" @click.self="confirm = undefined">
+    <div v-if="confirm" class="ce-confirm" @click.self="dismiss">
       <div role="alertdialog" aria-modal="true" aria-labelledby="ce-confirm-text">
         <p id="ce-confirm-text">{{ confirm.text }}</p>
         <div class="ce-row">
-          <button class="ce-btn" @click="confirm = undefined">{{ t('取消', 'Cancel') }}</button>
+          <button ref="cancelButton" class="ce-btn" @click="dismiss">{{ t('取消', 'Cancel') }}</button>
           <button class="ce-btn ce-danger" @click="accept">{{ confirm.label }}</button>
         </div>
       </div>

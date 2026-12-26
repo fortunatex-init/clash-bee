@@ -94,12 +94,12 @@ fn capture(store: &Storage) -> Result<Archive> {
             entry.protected_url.clear();
             Some(String::from_utf8(text).map_err(|_| "无法读取订阅链接")?)
         };
-        let yaml = fs::read_to_string(store.profile(entry.id)).map_err(|_| "无法读取订阅文件")?;
-        let selection = match fs::read_to_string(store.selection(entry.id)) {
-            Ok(raw) => Some(raw),
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(_) => return Err("无法读取本地配置".into()),
-        };
+        let yaml = store.yaml(entry.id)?;
+        let selection = store
+            .override_bytes(entry.id)?
+            .map(String::from_utf8)
+            .transpose()
+            .map_err(|_| "无法读取本地配置")?;
         profiles.push(Profile {
             entry,
             url,
@@ -133,11 +133,14 @@ pub(crate) fn export(password: String, browser: bool) -> Result<Value> {
         "Clash-Bee-{}.cbbackup",
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
-    let Some(path) = rfd::FileDialog::new()
+    #[cfg(target_os = "linux")]
+    let path = crate::platform::SaveDialog::Backup.choose(name, &archive.language)?;
+    #[cfg(not(target_os = "linux"))]
+    let path = rfd::FileDialog::new()
         .add_filter("Clash Bee", &["cbbackup"])
         .set_file_name(name)
-        .save_file()
-    else {
+        .save_file();
+    let Some(path) = path else {
         return Ok(json!(false));
     };
     if path.starts_with(&store.local) || path == store.settings {
@@ -236,7 +239,7 @@ fn apply(
     }
     let status = crate::mihomo::proxy::status();
     if !status.is_object() || !status["ports"].is_null() {
-        return Err("请先关闭 Clash Bee 代理再恢复备份".into());
+        return Err("请先在运行概览中停止内核，再恢复备份".into());
     }
     let incoming: HashSet<_> = archive.profiles.iter().map(|p| p.entry.id).collect();
     entries.retain(|e| !incoming.contains(&e.id));
@@ -253,9 +256,9 @@ fn apply(
             let mut restored = Vec::new();
             for p in archive.profiles {
                 let id = p.entry.id;
-                replace(&store.profile(id), p.yaml.as_bytes())?;
+                store.write_raw(id, p.yaml.as_bytes())?;
                 if let Some(text) = p.selection {
-                    replace(&store.selection(id), text.as_bytes())?;
+                    store.write_overrides(id, text.as_bytes())?;
                 } else if let Err(e) = fs::remove_file(store.selection(id))
                     && e.kind() != ErrorKind::NotFound
                 {
@@ -264,7 +267,10 @@ fn apply(
                 restored.push(p.entry);
             }
             restored.append(&mut entries);
-            store.view(&settings, &restored)?;
+            // 列表允许隔离坏文件，恢复事务必须逐份严格校验后才能提交。
+            for entry in &restored {
+                store.read_profile(entry)?;
+            }
             save(&index, &restored)?;
             store.save_settings(&settings)
         },
@@ -299,6 +305,7 @@ mod tests {
             protected_url: vec![],
             server_minutes: Some(1440),
             custom_minutes: Some(60),
+            route: UpdateRoute::Bee,
         };
         let profile = Profile {
             entry,
@@ -414,8 +421,17 @@ mod tests {
         assert!(!store.profile(id).exists());
         apply(&store, sample(), "cipher", Some(preview())).unwrap();
         let captured = capture(&store).unwrap();
+        assert_ne!(
+            fs::read(store.profile(id)).unwrap(),
+            captured.profiles[0].yaml.as_bytes()
+        );
+        assert_ne!(
+            fs::read(store.selection(id)).unwrap(),
+            captured.profiles[0].selection.as_ref().unwrap().as_bytes()
+        );
         assert!(read::<Settings>(&store.settings).unwrap().system_proxy);
         assert_eq!(captured.profiles[0].url, fixture(id).profiles[0].url);
+        assert_eq!(captured.profiles[0].entry.route, UpdateRoute::Bee);
         assert_eq!(
             captured.profiles[0].selection,
             fixture(id).profiles[0].selection

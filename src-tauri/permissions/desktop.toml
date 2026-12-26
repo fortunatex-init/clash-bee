@@ -1,4 +1,19 @@
 [[permission]]
+identifier = "allow-open-probe"
+description = "从首页和快捷面板打开代理探针"
+commands.allow = ["open_probe"]
+
+[[permission]]
+identifier = "allow-probe-action"
+description = "探针只能读取已观测流量和窗口归属，分流编辑交由主窗口确认"
+commands.allow = ["probe_action"]
+
+[[permission]]
+identifier = "allow-panel-action"
+description = "仅允许托盘快捷面板向主窗口发送指定操作及管理自身显隐。"
+commands.allow = ["panel_action"]
+
+[[permission]]
 identifier = "allow-client"
 description = "允许通过客户端入口处理配置、订阅、日志和内核请求。"
 commands.allow = ["client"]

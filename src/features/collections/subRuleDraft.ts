@@ -62,6 +62,7 @@ export function writeExpression(row: CollectionRow, text: string, deleted = fals
         : 'edited'
   const [next] = rowsFor([{ ...row.item, source, value: text }], 'rules')
   row.item = next.item
+  row.rule = next.rule
   row.title = next.title
   row.subtitle = next.subtitle
 }

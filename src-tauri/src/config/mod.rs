@@ -3,11 +3,14 @@ pub(crate) mod backup;
 mod collections;
 mod conflicts;
 pub(crate) mod delay;
+mod download;
 pub(crate) mod enhancements;
 mod preview;
+mod protected;
 mod simulation;
 pub(crate) mod updates;
-use crate::subscriptions::{self, secret};
+use crate::mihomo::proxy::service_check::{self, Site};
+use crate::subscriptions::{self, UpdateRoute, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -44,12 +47,25 @@ struct Settings {
     connection_enabled: bool,
     /// 退出清理前的真实连接状态。旧文件缺少此项时保持断开。
     last_connected: bool,
+    /// 缺省允许启动恢复，开关不改变当前连接或退出时记录的真实状态。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restore_connection_on_startup: Option<bool>,
+    /// 未选启动页时沿用运行概览，旧配置无需补写。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    startup_page: Option<StartupPage>,
     /// 只有用户启动代理，或在已连接期间显式更改开关，才应用系统代理偏好。
     system_proxy: bool,
+    /// 手动选点成功后断开当前内核切换前的所有连接，缺省关闭。
+    disconnect_on_switch: bool,
+    /// 顺序即展示顺序。缺省跟随内置列表，空列表表示用户移除了全部服务。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service_sites: Option<Vec<Site>>,
     /// 本机流量按小时归档的保留天数。旧设置文件没有该字段时仍为 30 天。
     traffic_retention_days: RetentionDays,
-    /// 连接明细和日志各自使用独立的滚动窗口，旧配置默认保留 30 天。
-    connection_retention_days: RetentionDays,
+    /// 手动测速历史单独保留，不随连接或流量清理。
+    node_quality_retention_days: RetentionDays,
+    /// 连接明细和日志各自使用独立的滚动窗口。连接历史缺省 7 天，日志缺省 30 天。
+    connection_retention_days: ConnectionRetentionDays,
     log_retention_days: RetentionDays,
     /// 两类日志各自记住分页大小，旧配置缺项时使用默认值。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,12 +108,41 @@ impl RetentionDays {
     }
 }
 
-/// 连接明细和日志独立设置与清理，流量汇总沿用单独的设置入口。
+/// 连接历史缺省保留 7 天。旧设置没有该字段时按此窗口展示，已保存的天数保持不变。
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+struct ConnectionRetentionDays(u16);
+
+impl Default for ConnectionRetentionDays {
+    fn default() -> Self {
+        Self(7)
+    }
+}
+
+impl ConnectionRetentionDays {
+    fn hours(self) -> u64 {
+        RetentionDays(if (1..=RetentionDays::MAX).contains(&self.0) {
+            self.0
+        } else {
+            7
+        })
+        .hours()
+    }
+}
+
+impl From<RetentionDays> for ConnectionRetentionDays {
+    fn from(days: RetentionDays) -> Self {
+        Self(days.0)
+    }
+}
+
+/// 各类历史独立设置与清理，流量汇总沿用单独的设置入口。
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum HistoryScope {
     Connection,
     Log,
+    NodeQuality,
 }
 
 /// 采样线程每秒都会清理过期小时，用内存值避免每次都读设置文件。0 表示尚未读取。
@@ -145,6 +190,27 @@ pub enum Language {
     En,
 }
 
+/// 只允许主导航页面，不持久化路由参数、查询内容或外部地址。
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Page {
+    Overview,
+    Nodes,
+    Subscriptions,
+    Rules,
+    Connections,
+    Traffic,
+    Logs,
+    Overrides,
+}
+
+/// 记忆模式下随主导航更新目标，固定模式下只在设置页修改。
+#[derive(Serialize, Deserialize)]
+pub struct StartupPage {
+    page: Page,
+    remember: bool,
+}
+
 /// 每次只修改用户操作的一项，避免旧窗口的其余偏好覆盖磁盘上的新值。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,17 +218,21 @@ pub enum Preference {
     Dark,
     SidebarCollapsed,
     ConnectionEnabled,
+    RestoreConnectionOnStartup,
+    DisconnectOnSwitch,
     SystemProxy,
 }
 
 /// 单项设置的内部类型。沿用已有命令协议，不允许从界面传入任意 YAML 键或文件路径。
 enum GlobalChange {
     Preference(Preference, bool),
+    StartupPage(StartupPage),
     Language(Language),
     TrafficRetention(u16),
     HistoryRetention(HistoryScope, u16),
     LogPageSize(crate::journal::Source, u16),
     Desktop(crate::desktop::Preferences),
+    ServiceSites(Vec<Site>),
     AcceptNotice,
     /// 仅原生端根据实际转发状态更新，不能通过普通偏好命令设置。
     LastConnected(bool),
@@ -185,9 +255,22 @@ struct Entry {
     /// 未设置时跟随服务端，零表示关闭，正数表示本地指定的分钟数。
     #[serde(default)]
     custom_minutes: Option<u32>,
+    /// 仅影响订阅下载，不修改系统代理、路由规则或用户的节点选择。
+    #[serde(default)]
+    route: UpdateRoute,
 }
 
 impl Entry {
+    /// 仅在用户保存这条订阅的设置时保护旧版明文地址，不触碰其他订阅和已有密文。
+    #[cfg(not(windows))]
+    fn protect_saved_address(&mut self) -> Result<()> {
+        if !self.protected_url.is_empty() && std::str::from_utf8(&self.protected_url).is_ok() {
+            subscriptions::parse_address(&self.address()?)?;
+            self.protected_url = secret::transform(&self.protected_url, true)?;
+        }
+        Ok(())
+    }
+
     /// 链接按需读取，分享、编辑和后续刷新始终指向同一份受保护的地址。
     fn address(&self) -> Result<String> {
         if self.protected_url.is_empty() {
@@ -219,6 +302,12 @@ pub enum Request {
     RuleStats {
         id: Uuid,
     },
+    /// 用本地连接记录评估一条拟插入的主规则，不提交配置。
+    RuleSandbox {
+        id: Uuid,
+        revision: String,
+        draft: simulation::sandbox::Draft,
+    },
     /// 仅比较用户给出的文本，不启动内核、不访问应用路径。
     SimulateRule {
         id: Uuid,
@@ -232,6 +321,10 @@ pub enum Request {
         channel: Option<updates::Channel>,
     },
     CheckUpdate,
+    /// 不传列表时只读取，写入时整体校验后原子替换。
+    ServiceSites {
+        sites: Option<Vec<Site>>,
+    },
     /// 备份只接受密码，文件位置由桌面系统对话框决定。
     Backup {
         password: String,
@@ -252,17 +345,41 @@ pub enum Request {
     Enhancement {
         id: Uuid,
         area: String,
+        /// 分流页展开侧栏时才读取对应集合或子规则的完整明细。
+        detail: Option<(String, String)>,
         revision: Option<String>,
         change: Option<Value>,
     },
     Language {
         language: Language,
     },
+    StartupPage {
+        value: StartupPage,
+    },
     /// 仅指定已导入的订阅及节点名称，控制器和测速目标由原生端管理。
     Delay {
         id: Uuid,
         names: Vec<String>,
         group: Option<String>,
+        /// 同序的不透明缓存标识，不参与控制器请求或实际测速目标选择。
+        scopes: Option<Vec<Option<Uuid>>>,
+    },
+    /// 根据当前可见的组成员和集合版本读取短期延迟，不发起网络请求。
+    DelayCache {
+        id: Uuid,
+        groups: std::collections::BTreeMap<String, Vec<String>>,
+        providers: Vec<(String, Option<String>, Vec<String>)>,
+    },
+    /// 只读已完成的手动测速，不请求内核或更改当前选点。
+    NodeQuality {
+        id: Uuid,
+        group: Option<String>,
+        name: String,
+        days: u16,
+    },
+    /// 仅删除用户确认的订阅的测速记录。
+    ClearNodeQuality {
+        id: Uuid,
     },
     /// 前端传入上次的版本，未变更时省略节点详情。
     RuntimeNodes {
@@ -272,6 +389,8 @@ pub enum Request {
     Import {
         address: String,
         name: String,
+        #[serde(default)]
+        route: UpdateRoute,
     },
     ImportFile {
         content: String,
@@ -300,6 +419,8 @@ pub enum Request {
     /// 一次保存订阅名称、更新地址或自动更新中实际改过的项。省略的字段保持原值。
     UpdateProfile {
         id: Uuid,
+        /// 未提交更新方式时保留原设置。
+        route: Option<UpdateRoute>,
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
@@ -378,6 +499,29 @@ pub enum SelectionChange {
         group: String,
         order: String,
     },
+    /// 收藏按当前订阅的节点原名共享，重复提交同一状态不会反转。
+    Favorite {
+        name: String,
+        value: bool,
+    },
+    /// 仅修改当前订阅中一个节点的展示信息，名称仍是选点使用的原名。
+    NodeNote {
+        name: String,
+        value: NodeNote,
+    },
+    /// 首页固定组按展示顺序保存，不改变实际选点。
+    HomeGroups {
+        names: Vec<String>,
+    },
+}
+
+/// 只供界面展示和检索，不参与订阅合并与内核配置生成。
+#[derive(Deserialize, Serialize)]
+pub struct NodeNote {
+    /// 留空时使用节点原有的显示名称。
+    alias: String,
+    /// 与界面按 Unicode 码点统计的 20 字上限一致。
+    note: String,
 }
 
 /// 各类偏好独立读写，旧版本或其他客户端写入的扩展字段需要原样保留。
@@ -390,14 +534,26 @@ struct Selection {
     local: std::collections::BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     sorts: std::collections::BTreeMap<String, String>,
+    /// 仅保存在订阅的本地偏好中，动态节点暂时离线也保留收藏。
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    favorites: std::collections::BTreeSet<String>,
+    /// 以节点完整原名为键，同一订阅的不同组共享，节点暂时离线也保留。
+    #[serde(
+        rename = "nodeNotes",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    node_notes: std::collections::BTreeMap<String, NodeNote>,
+    /// 缺省时跟随订阅前几组，空列表表示用户主动取消了全部固定。
+    #[serde(rename = "homeGroups", skip_serializing_if = "Option::is_none")]
+    home_groups: Option<Vec<String>>,
     #[serde(flatten)]
     extra: std::collections::BTreeMap<String, Value>,
 }
 
 /// 每次从磁盘读取同一份订阅的最新值，局部修改时不从订阅默认值或运行状态补值。
-fn changed_selection(path: &Path, change: SelectionChange) -> Result<Selection> {
-    let mut selected: Selection = read(path)?;
+fn changed_selection(mut selected: Selection, change: SelectionChange) -> Result<Selection> {
     match change {
+        SelectionChange::HomeGroups { names } => selected.home_groups = Some(names),
         SelectionChange::Delay { key, value } => selected.delay.change(&key, value)?,
         SelectionChange::Field { key, value } => {
             selected.local.insert(key, value);
@@ -408,6 +564,31 @@ fn changed_selection(path: &Path, change: SelectionChange) -> Result<Selection> 
         }
         SelectionChange::Node { group, name } => {
             selected.choices.insert(group, name);
+        }
+        SelectionChange::Favorite { name, value } => {
+            if value {
+                selected.favorites.insert(name);
+            } else {
+                selected.favorites.remove(&name);
+            }
+        }
+        SelectionChange::NodeNote { name, value } => {
+            let alias = value.alias.trim();
+            let note = value.note.trim();
+            if note.chars().count() > 20 {
+                return Err("节点备注最多 20 个字".into());
+            }
+            if alias.is_empty() && note.is_empty() {
+                selected.node_notes.remove(&name);
+            } else {
+                selected.node_notes.insert(
+                    name,
+                    NodeNote {
+                        alias: alias.into(),
+                        note: note.into(),
+                    },
+                );
+            }
         }
         SelectionChange::Sort { group, order } => {
             if order == "source" {
@@ -466,6 +647,11 @@ pub(crate) fn history_hours(path: &Path) -> Result<(i64, i64)> {
         settings.connection_retention_days.hours() as i64,
         settings.log_retention_days.hours() as i64,
     ))
+}
+
+/// 清理任务使用磁盘中的最新设置，读取失败时保留已有记录。
+pub(crate) fn quality_hours(path: &Path) -> Result<i64> {
+    Ok(read::<Settings>(path)?.node_quality_retention_days.hours() as i64)
 }
 
 impl Storage {
@@ -532,6 +718,10 @@ impl Storage {
                 Preference::Dark => settings.dark = value,
                 Preference::SidebarCollapsed => settings.sidebar_collapsed = value,
                 Preference::ConnectionEnabled => settings.connection_enabled = value,
+                Preference::RestoreConnectionOnStartup => {
+                    settings.restore_connection_on_startup = Some(value)
+                }
+                Preference::DisconnectOnSwitch => settings.disconnect_on_switch = value,
                 Preference::SystemProxy => {
                     // 持久化和实际接管必须同时成功。离线只存偏好，不开启本机端口。
                     settings.system_proxy = value;
@@ -543,6 +733,11 @@ impl Storage {
                 }
             },
             GlobalChange::Language(language) => settings.language = language,
+            GlobalChange::StartupPage(value) => settings.startup_page = Some(value),
+            GlobalChange::ServiceSites(sites) => {
+                service_check::validate(&sites)?;
+                settings.service_sites = (sites != service_check::defaults()).then_some(sites);
+            }
             GlobalChange::LogPageSize(source, size) => {
                 let size = crate::journal::page_size(Some(size))?;
                 match source {
@@ -553,8 +748,9 @@ impl Storage {
             GlobalChange::HistoryRetention(scope, days) => {
                 let days = RetentionDays::parse(days).map_err(|_| "保留天数需在 1 到 365 之间")?;
                 match scope {
-                    HistoryScope::Connection => settings.connection_retention_days = days,
+                    HistoryScope::Connection => settings.connection_retention_days = days.into(),
                     HistoryScope::Log => settings.log_retention_days = days,
+                    HistoryScope::NodeQuality => settings.node_quality_retention_days = days,
                 }
             }
             GlobalChange::TrafficRetention(days) => {
@@ -590,15 +786,45 @@ impl Storage {
         self.save_settings(settings)
     }
 
-    /// 汇总给界面的字段，禁止直接返回磁盘索引或 YAML 原文。
+    /// 单独校验一份订阅，切换和备份恢复仍严格检查原文和本地覆盖。
+    fn read_profile(&self, entry: &Entry) -> Result<Value> {
+        profile_view(entry, &self.raw(entry.id)?, &self.overrides(entry.id)?)
+    }
+
+    /// 坏文件只返回管理所需的索引字段，不能阻塞其他订阅或泄露原始解析错误。
     fn view(&self, settings: &Settings, entries: &[Entry]) -> Result<Value> {
         let mut profiles = Vec::new();
+        let mut unavailable = Vec::new();
+        let mut active = settings.active_profile;
         for entry in entries {
-            let raw = fs::read(self.profile(entry.id)).map_err(|_| "无法读取订阅文件")?;
-            let selection: Value = read(&self.selection(entry.id))?;
-            profiles.push(profile_view(entry, &raw, &selection)?);
+            match self.read_profile(entry) {
+                Ok(profile) => profiles.push(profile),
+                Err(_) => {
+                    if active == Some(entry.id) {
+                        // 只清空本次快照，文件修复后仍能恢复原来的选择。
+                        active = None;
+                    }
+                    unavailable.push(json!({
+                        "id":entry.id, "name":entry.name,
+                        "source":if entry.protected_url.is_empty() { "file" } else { "url" }
+                    }));
+                }
+            }
         }
-        Ok(json!({"settings":settings,"profiles":profiles}))
+        // 自定义网址和图标仅由对应的设置命令读取，避免每次订阅变更都回传图片。
+        let mut view =
+            json!({"settings":settings,"profiles":profiles,"unavailableProfiles":unavailable});
+        view["settings"]["activeProfile"] = json!(active);
+        if active.is_none() {
+            view["settings"]["lastConnected"] = json!(false);
+        }
+        if let Some(fields) = view["settings"].as_object_mut() {
+            fields.remove("serviceSites");
+            if let Some(desktop) = fields.get_mut("desktop").and_then(Value::as_object_mut) {
+                desktop.remove("trayIcons");
+            }
+        }
+        Ok(view)
     }
 }
 
@@ -619,7 +845,14 @@ fn summary(selection: &Value) -> Value {
     if selection.is_null() {
         return Value::Null;
     }
-    json!({"delay":selection.get("delay").cloned().unwrap_or_else(||json!({})), "local":selection["local"],"choices":selection["choices"],"sorts":selection.get("sorts").cloned().unwrap_or_else(||json!({}))})
+    json!({
+        "delay":selection.get("delay").cloned().unwrap_or_else(||json!({})),
+        "local":selection["local"], "choices":selection["choices"],
+        "sorts":selection.get("sorts").cloned().unwrap_or_else(||json!({})),
+        "homeGroups":selection.get("homeGroups").and_then(Value::as_array),
+        "nodeNotes":selection.get("nodeNotes").and_then(Value::as_object).cloned().unwrap_or_default(),
+        "favorites":selection.get("favorites").and_then(Value::as_array).cloned().unwrap_or_default()
+    })
 }
 
 /// 订阅摘要和测速使用同一份有效节点与规则。基础设置仍从订阅原文读取，供界面对照。
@@ -645,6 +878,7 @@ fn profile_view(entry: &Entry, raw: &[u8], selection: &Value) -> Result<Value> {
     view["usage"] = entry.usage.clone();
     view["serverMinutes"] = json!(entry.server_minutes);
     view["customMinutes"] = json!(entry.custom_minutes);
+    view["route"] = json!(entry.route);
 
     view["selection"] = summary(selection);
     view["hasAdvanced"] = json!(
@@ -657,7 +891,7 @@ fn profile_view(entry: &Entry, raw: &[u8], selection: &Value) -> Result<Value> {
 
 /// 云端更新或手动编辑原文之前，先验证它与当前覆盖仍然可以合并，防止下次启动无法加载。
 fn validate_edit(storage: &Storage, id: Uuid, raw: &[u8]) -> Result<()> {
-    let selection: Value = read(&storage.selection(id))?;
+    let selection: Value = storage.overrides(id)?;
     if !selection["collections"].is_null() || !selection["advanced"].is_null() {
         let mut data = document_json(raw)?;
         enhancements::apply(&mut data, &selection)?;
@@ -763,7 +997,7 @@ fn transaction(
     Ok(())
 }
 
-/// 离线或非当前订阅只保存文件。已连接时需等待新配置生效，失败不发送成功快照。
+/// 多文件保存始终需要回滚。单文件离线写入已有原子替换，在线时还须等待内核应用。
 fn commit(
     storage: &Storage,
     affects_active: bool,
@@ -771,10 +1005,14 @@ fn commit(
     write: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     use crate::mihomo::proxy;
-    if !affects_active || !proxy::status()["ports"].is_object() {
+    let apply = affects_active && proxy::status()["ports"].is_object();
+    if !apply && paths.len() == 1 {
         return write();
     }
     transaction(paths, write, || {
+        if !apply {
+            return Ok(());
+        }
         if storage.read_settings()?.active_profile.is_none() {
             return proxy::stop();
         }
@@ -782,13 +1020,42 @@ fn commit(
     })
 }
 
-/// 订阅写入和重新加载作为同一项操作串行完成，独立测速不持有写锁。
+/// 联网操作自行分段加锁，避免下载期间阻塞代理开关和正常退出。
 pub fn execute(request: Request) -> Result<Value> {
     match request {
+        Request::Import {
+            address,
+            name,
+            route,
+        } => {
+            return download::run(
+                &Storage::open()?,
+                download::Target::Import {
+                    address,
+                    name,
+                    route,
+                },
+                subscriptions::download,
+            );
+        }
+        Request::Refresh { id } => {
+            return download::run(
+                &Storage::open()?,
+                download::Target::Refresh(id),
+                subscriptions::download,
+            );
+        }
         Request::UpdateSettings { automatic, channel } => {
             return updates::settings(automatic, channel);
         }
         Request::CheckUpdate => return updates::check(),
+        Request::RuleSandbox {
+            id,
+            revision,
+            draft,
+        } => {
+            return simulation::sandbox::inspect(&Storage::open()?, id, &revision, draft);
+        }
         Request::Preview {
             id,
             validate,
@@ -804,7 +1071,11 @@ pub fn execute(request: Request) -> Result<Value> {
     }
     let _guard = if matches!(
         &request,
-        Request::Delay { .. } | Request::RuntimeNodes { .. } | Request::ExportYaml { .. }
+        Request::Delay { .. }
+            | Request::DelayCache { .. }
+            | Request::NodeQuality { .. }
+            | Request::RuntimeNodes { .. }
+            | Request::ExportYaml { .. }
     ) {
         None
     } else {
@@ -817,9 +1088,8 @@ pub fn execute(request: Request) -> Result<Value> {
 fn active_plan(storage: &Storage) -> Result<crate::mihomo::proxy::Plan> {
     let settings = storage.read_settings()?;
     let id = settings.active_profile.ok_or("请先导入订阅")?;
-    let raw = fs::read(storage.profile(id)).map_err(|_| "无法读取订阅文件")?;
-    let mut plan =
-        crate::mihomo::proxy::plan(id, &raw, read(&storage.selection(id))?, &storage.local)?;
+    let raw = storage.raw(id)?;
+    let mut plan = crate::mihomo::proxy::plan(id, &raw, storage.overrides(id)?, &storage.local)?;
     plan.system_proxy = settings.system_proxy;
     Ok(plan)
 }
@@ -850,6 +1120,18 @@ pub fn core(operation: crate::mihomo::Operation) -> Result<Value> {
         Operation::Api { call } => {
             // 流式读取和耗时测速不能独占配置写锁。
             match call.op.as_str() {
+                "selectProxy" => {
+                    // 内核工具的临时选点与节点页共用断开策略，仍不写入订阅。
+                    let _guard = begin_change()?;
+                    let settings = Storage::open()?.read_settings()?;
+                    let target = settings.disconnect_on_switch.then(|| {
+                        (
+                            call.args["name"].as_str().unwrap_or_default().to_owned(),
+                            call.args["choice"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    });
+                    proxy::tools::on_switch(target, || proxy::tools::request(call))
+                }
                 "reloadConfigs" | "restart" | "patchConfigs" | "debugMode" => {
                     let _guard = begin_change()?;
                     proxy::tools::configure(&call, || active_plan(&Storage::open()?))
@@ -857,7 +1139,53 @@ pub fn core(operation: crate::mihomo::Operation) -> Result<Value> {
                 _ => proxy::tools::request(call),
             }
         }
-        Operation::CheckService { instance, site } => proxy::service_check::run(instance, site),
+        Operation::ArenaStop { run } => {
+            proxy::arena::stop(run);
+            Ok(Value::Null)
+        }
+        Operation::ArenaTest {
+            run,
+            id,
+            name,
+            provider,
+            sites,
+        } => {
+            let job = proxy::arena::Job::begin(run)?;
+            let storage = Storage::open()?;
+            let settings = storage.read_settings()?;
+            if settings.active_profile != Some(id) {
+                return Err("订阅已切换，请重新测试".into());
+            }
+            let saved = settings
+                .service_sites
+                .unwrap_or_else(service_check::defaults);
+            let data = proxy::preview::merged(&storage.raw(id)?, &storage.overrides(id)?)?;
+            job.test(
+                &storage.local,
+                id,
+                &data,
+                (&name, provider.as_deref()),
+                &sites,
+                &saved,
+            )
+        }
+        Operation::CheckService { instance, site } => {
+            // 检测请求只接受已保存的站点 ID，地址不能由本次请求临时替换。
+            let sites = Storage::open()?
+                .read_settings()?
+                .service_sites
+                .unwrap_or_else(service_check::defaults);
+            let target = sites
+                .into_iter()
+                .find(|row| row.id == site)
+                .ok_or("检测服务不存在")?;
+            service_check::run(instance, target)
+        }
+        Operation::NetworkDiagnosis {
+            item,
+            profile,
+            instance,
+        } => proxy::diagnostics::run(item, profile, instance, || active_plan(&Storage::open()?)),
         Operation::ServiceStatus => {
             #[cfg(windows)]
             {
@@ -941,7 +1269,17 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
     let mut entries: Vec<Entry> = read(&index)?;
     let known = |id: Uuid| entries.iter().find(|e| e.id == id).ok_or("订阅不存在");
     match request {
+        Request::ServiceSites { sites } => {
+            if let Some(sites) = sites {
+                storage.set_setting(&mut settings, GlobalChange::ServiceSites(sites))?;
+            }
+            let defaults = service_check::defaults();
+            return Ok(
+                json!({"sites":settings.service_sites.as_ref().unwrap_or(&defaults),"defaults":defaults}),
+            );
+        }
         Request::UpdateSettings { .. }
+        | Request::RuleSandbox { .. }
         | Request::CheckUpdate
         | Request::Preview { .. }
         | Request::Backup { .. }
@@ -949,6 +1287,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
         Request::Enhancement {
             id,
             area,
+            detail,
             revision,
             change,
         } => {
@@ -957,6 +1296,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                 known(id)?,
                 settings.active_profile == Some(id),
                 &area,
+                detail,
                 revision,
                 change,
             );
@@ -965,14 +1305,16 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
         | Request::RuleConflicts { id }
         | Request::RuleStats { id } => {
             known(id)?;
-            let raw = fs::read(storage.profile(id)).map_err(|_| "无法读取订阅文件")?;
-            let selection: Value = read(&storage.selection(id))?;
+            let raw = storage.raw(id)?;
+            let selection: Value = storage.overrides(id)?;
             let (data, local) = merged_rules(&raw, &selection)?;
             return match request {
                 Request::SimulateRule {
                     process, target, ..
-                } => Ok(simulation::simulate(
-                    &data["rules"],
+                } => Ok(simulation::simulate_profile(
+                    &data,
+                    &storage.local,
+                    id,
                     &local,
                     &process,
                     &target,
@@ -992,35 +1334,101 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             storage.set_setting(&mut settings, GlobalChange::Language(language))?;
             return Ok(Value::Null);
         }
+        Request::StartupPage { value } => {
+            storage.set_setting(&mut settings, GlobalChange::StartupPage(value))?;
+            return Ok(Value::Null);
+        }
         Request::RuntimeNodes { id, revision } => {
             known(id)?;
             return crate::mihomo::proxy::nodes::load(id, revision.as_deref());
         }
-        Request::Delay { id, names, group } => {
+        Request::NodeQuality {
+            id,
+            group,
+            name,
+            days,
+        } => {
             known(id)?;
-            let selection: Value = read(&storage.selection(id))?;
-            let options: delay::Options = selection
-                .get("delay")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|_| "无法读取本地设置")?
-                .unwrap_or_default();
-            if let Some(result) =
+            let hours = RetentionDays::parse(days)?
+                .hours()
+                .min(settings.node_quality_retention_days.hours());
+            return crate::mihomo::traffic::quality::query(
+                &storage.local,
+                id,
+                group.as_deref(),
+                &name,
+                hours,
+            );
+        }
+        Request::ClearNodeQuality { id } => {
+            known(id)?;
+            crate::mihomo::traffic::quality::clear(&storage.local, id)?;
+            return Ok(Value::Null);
+        }
+        Request::DelayCache {
+            id,
+            groups,
+            providers,
+        } => {
+            known(id)?;
+            let selection = storage.overrides(id)?;
+            let options = delay::Options::read(&selection)?;
+            let mut data = document_json(&storage.raw(id)?)?;
+            enhancements::apply(&mut data, &selection)?;
+            let scopes =
+                crate::mihomo::proxy::nodes::delay_scopes(&data, &options, groups, providers);
+            // 历史库暂时不可用时仍可在本次会话按正确目标共享。
+            let samples =
+                crate::mihomo::traffic::quality::recent(&storage.local, id).unwrap_or_default();
+            return Ok(json!({"scopes":scopes, "samples":samples}));
+        }
+        Request::Delay {
+            id,
+            names,
+            group,
+            scopes,
+        } => {
+            known(id)?;
+            let selection: Value = storage.overrides(id)?;
+            let options = delay::Options::read(&selection)?;
+            let batch = if let Some(result) =
                 crate::mihomo::proxy::nodes::delay(id, &names, group.as_deref(), &options)?
             {
-                return Ok(result);
+                result
+            } else {
+                // 未连接时仅把已选择的静态节点送到独立实例，不加载提供者或接管端口。
+                let raw = storage.raw(id)?;
+                let mut data = document_json(&raw)?;
+                enhancements::apply(&mut data, &selection)?;
+                let name = group
+                    .as_deref()
+                    .map(|g| if g == "\0global" { "GLOBAL" } else { g });
+                let target = options.resolve(&data, name, None)?;
+                let updated = serde_json::to_vec(&data).map_err(|_| "无法读取测速订阅")?;
+                let values = crate::mihomo::delay(&updated, &names, &target)?;
+                crate::mihomo::traffic::quality::Batch::uniform(values, &target)
+            };
+            // 测速完成后再短暂打开数据库，归档失败不能让一次成功的测速变成失败。
+            let tested = batch
+                .record(
+                    &storage.local,
+                    id,
+                    group.as_deref(),
+                    &names,
+                    scopes.as_deref().unwrap_or_default(),
+                )
+                .unwrap_or_else(|_| {
+                    crate::journal::client(
+                        "warn",
+                        "无法保存节点测速历史",
+                        "Could not save node test history",
+                    );
+                    chrono::Utc::now().timestamp_millis()
+                });
+            if scopes.is_some() {
+                return Ok(json!({"tested":tested,"values":batch.values}));
             }
-            // 未连接时仅把已选择的静态节点送到独立实例，不加载提供者或接管端口。
-            let raw = fs::read(storage.profile(id)).map_err(|_| "无法读取测速订阅")?;
-            let mut data = document_json(&raw)?;
-            enhancements::apply(&mut data, &selection)?;
-            let name = group
-                .as_deref()
-                .map(|g| if g == "\0global" { "GLOBAL" } else { g });
-            let target = options.resolve(&data, name, None)?;
-            let updated = serde_json::to_vec(&data).map_err(|_| "无法读取测速订阅")?;
-            return crate::mihomo::delay(&updated, &names, &target);
+            return Ok(batch.values);
         }
         Request::Load => {
             if !storage.settings.exists() {
@@ -1061,6 +1469,8 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                 return Err("文件订阅没有在线更新地址".into());
             }
             entry.custom_minutes = minutes;
+            #[cfg(not(windows))]
+            entry.protect_saved_address()?;
             save(&index, &entries)?;
             return Ok(Value::Null);
         }
@@ -1096,6 +1506,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
         }
         Request::UpdateProfile {
             id,
+            route,
             name,
             original,
             address,
@@ -1112,8 +1523,8 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                     current_address,
                 )
             };
-            // 本地文件没有更新源，拒绝附带地址或周期，避免把名称保存和无效字段混在一次写入里。
-            if !online && (address.is_some() || minutes.is_some()) {
+            // 本地文件没有更新源，只允许改名。
+            if !online && (address.is_some() || minutes.is_some() || route.is_some()) {
                 return Err("本地文件没有订阅链接".into());
             }
             let next_name = match name {
@@ -1151,7 +1562,13 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                 Some(minutes) if minutes != current_minutes => Some(minutes),
                 _ => None,
             };
-            if next_name.is_none() && next_url.is_none() && next_minutes.is_none() {
+            let current_route = known(id)?.route;
+            let next_route = route.filter(|value| *value != current_route);
+            if next_name.is_none()
+                && next_url.is_none()
+                && next_minutes.is_none()
+                && next_route.is_none()
+            {
                 return Ok(Value::Null);
             }
             let item = entries
@@ -1167,6 +1584,11 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             if let Some(minutes) = next_minutes {
                 item.custom_minutes = minutes;
             }
+            if let Some(route) = next_route {
+                item.route = route;
+            }
+            #[cfg(not(windows))]
+            item.protect_saved_address()?;
             save(&index, &entries)?;
             return Ok(Value::Null);
         }
@@ -1175,6 +1597,10 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             let name = entry
                 .name
                 .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+            #[cfg(target_os = "linux")]
+            let path = crate::platform::SaveDialog::Profile
+                .choose(format!("{name}.yml"), &settings.language)?;
+            #[cfg(not(target_os = "linux"))]
             let path = rfd::FileDialog::new()
                 .add_filter("YAML", &["yml", "yaml"])
                 .set_file_name(format!("{name}.yml"))
@@ -1185,15 +1611,13 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             if output.starts_with(&storage.local) || output == storage.settings {
                 return Err("请选择应用数据目录以外的位置".into());
             }
-            let bytes = fs::read(storage.profile(id)).map_err(|_| "无法读取订阅文件")?;
+            let bytes = storage.raw(id)?;
             replace(&output, &bytes)?;
             return Ok(Value::Bool(true));
         }
         Request::ReadYaml { id } => {
             known(id)?;
-            let raw =
-                fs::read_to_string(storage.profile(id)).map_err(|_| "无法读取本地 YAML 文件")?;
-            return Ok(Value::String(raw));
+            return Ok(Value::String(storage.yaml(id)?));
         }
         Request::SaveYaml {
             id,
@@ -1202,7 +1626,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
         } => {
             known(id)?;
             let path = storage.profile(id);
-            if fs::read(&path).map_err(|_| "无法读取原订阅")? != original.as_bytes() {
+            if storage.raw(id)? != original.as_bytes() {
                 return Err("编辑期间订阅已更新，请保留你的修改并重新打开文件核对".into());
             }
             subscriptions::parse(content.as_bytes())?;
@@ -1212,7 +1636,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                 storage,
                 settings.active_profile == Some(id),
                 &[&path],
-                || replace(&path, content.as_bytes()),
+                || storage.write_raw(id, content.as_bytes()),
             )?;
         }
         Request::Delete { id } => {
@@ -1220,16 +1644,24 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                 .iter()
                 .position(|row| row.id == id)
                 .ok_or("订阅不存在")?;
-            entries.remove(at);
+            let removed_entry = entries.remove(at);
             let change_active = settings.active_profile == Some(id);
             if change_active {
-                settings.active_profile = entries.get(at).or_else(|| entries.first()).map(|e| e.id);
+                // 正常删除按列表顺序跳过异常项。异常当前项在界面未启用，删除时也不自动改选。
+                settings.active_profile = if storage.read_profile(&removed_entry).is_ok() {
+                    entries[at..]
+                        .iter()
+                        .chain(&entries[..at])
+                        .find(|entry| storage.read_profile(entry).is_ok())
+                        .map(|entry| entry.id)
+                } else {
+                    None
+                };
                 if settings.active_profile.is_none() {
                     settings.last_connected = false;
                 }
             }
             let view = storage.view(&settings, &entries)?;
-            let old_index = fs::read(&index).map_err(|_| "无法读取订阅索引")?;
             // 只移动此 UUID 的两个本地文件。写索引或全局设置失败时将文件复位。
             let removed = tempfile::tempdir_in(&storage.local).map_err(|_| "无法准备删除订阅")?;
             let files = [
@@ -1249,9 +1681,8 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
                         }
                     }
                     save(&index, &entries)?;
-                    if change_active && let Err(error) = storage.save_settings(&settings) {
-                        replace(&index, &old_index)?;
-                        return Err(error);
+                    if change_active {
+                        storage.save_settings(&settings)?;
                     }
                     Ok(())
                 },
@@ -1273,7 +1704,7 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             return Ok(view);
         }
         Request::Activate { id } => {
-            known(id)?;
+            storage.read_profile(known(id)?)?;
             storage.set_setting(&mut settings, GlobalChange::ActiveProfile(id))?;
             return Ok(Value::Null);
         }
@@ -1283,105 +1714,61 @@ fn execute_in(storage: &Storage, request: Request) -> Result<Value> {
             let affects_active = settings.active_profile == Some(id)
                 && !matches!(
                     &change,
-                    SelectionChange::Sort { .. } | SelectionChange::Delay { .. }
+                    SelectionChange::Sort { .. }
+                        | SelectionChange::Delay { .. }
+                        | SelectionChange::Favorite { .. }
+                        | SelectionChange::NodeNote { .. }
+                        | SelectionChange::HomeGroups { .. }
                 );
-            let selected = changed_selection(&path, change)?;
-            commit(storage, affects_active, &[&path], || save(&path, &selected))?;
+            let target = match &change {
+                SelectionChange::Node { group, name }
+                    if affects_active && settings.disconnect_on_switch =>
+                {
+                    let group = if group == "\0global" { "GLOBAL" } else { group };
+                    Some((group.to_owned(), name.clone()))
+                }
+                _ => None,
+            };
+            let selected = changed_selection(storage.overrides(id)?, change)?;
+            crate::mihomo::proxy::tools::on_switch(target, || {
+                commit(storage, affects_active, &[&path], || {
+                    storage.save_selection(id, &selected)
+                })
+            })?;
             return Ok(summary(&json!(selected)));
         }
-        request => {
-            let file = matches!(&request, Request::ImportFile { .. });
-            let (id, source, name, activate) = match request {
-                Request::Import { address, name } => {
-                    let existing = entries
-                        .iter()
-                        .find(|e| e.address().is_ok_and(|url| url == address));
-                    (
-                        existing.map_or_else(Uuid::new_v4, |e| e.id),
-                        address,
-                        name,
-                        true,
-                    )
-                }
-                Request::Refresh { id } => {
-                    let entry = known(id)?;
-                    if entry.protected_url.is_empty() {
-                        return Err("本地配置不支持在线更新".into());
-                    }
-                    (id, entry.address()?, entry.name.clone(), false)
-                }
-                Request::ImportFile { content, name } => (Uuid::new_v4(), content, name, true),
-                _ => unreachable!(),
-            };
-            // 文件导入只读取用户选择的内容，不允许传入任意本机路径或发起下载。
-            let custom_minutes = entries
-                .iter()
-                .find(|e| e.id == id)
-                .and_then(|e| e.custom_minutes);
-            let (bytes, usage, domain, protected_url, server_minutes) = if file {
-                subscriptions::parse(source.as_bytes())?;
-                (
-                    source.into_bytes(),
-                    json!({"used":null,"total":null,"expire":null}),
-                    "本地配置".to_string(),
-                    Vec::new(),
-                    None,
-                )
-            } else {
-                let (raw, quota, host, minutes) = subscriptions::download(&source)?;
-                (
-                    raw,
-                    quota,
-                    host,
-                    secret::transform(source.as_bytes(), true)?,
-                    minutes,
-                )
-            };
+        Request::ImportFile { content, name } => {
+            subscriptions::parse(content.as_bytes())?;
             let entry = Entry {
-                id,
+                id: Uuid::new_v4(),
                 name: if name.trim().is_empty() {
-                    domain
+                    "本地配置".into()
                 } else {
                     name.trim().to_owned()
                 },
-                updated_at: SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-                protected_url,
-                server_minutes,
-                custom_minutes,
-                usage,
+                updated_at: download::timestamp(),
+                protected_url: Vec::new(),
+                server_minutes: None,
+                custom_minutes: None,
+                route: UpdateRoute::default(),
+                usage: json!({"used":null,"total":null,"expire":null}),
             };
-            validate_edit(storage, id, &bytes)?;
-            let profile_path = storage.profile(id);
-            let mut paths = vec![profile_path.as_path(), index.as_path()];
-            if activate {
-                paths.push(storage.settings.as_path())
-            }
-            commit(
+            return download::save_profile(
                 storage,
-                activate || settings.active_profile == Some(id),
-                &paths,
-                || {
-                    replace(&profile_path, &bytes)?;
-                    if let Some(old) = entries.iter_mut().find(|e| e.id == id) {
-                        *old = entry
-                    } else {
-                        entries.insert(0, entry)
-                    }
-                    save(&index, &entries)?;
-                    if activate {
-                        settings.active_profile = Some(id);
-                        storage.save_settings(&settings)?;
-                    }
-                    Ok(())
-                },
-            )?;
+                settings,
+                entries,
+                entry,
+                content.into_bytes(),
+                true,
+            );
         }
+        Request::Import { .. } | Request::Refresh { .. } => unreachable!("下载已独立分发"),
     }
     storage.view(&settings, &entries)
 }
+
+#[cfg(test)]
+mod profile_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1416,6 +1803,32 @@ mod tests {
         assert_eq!(desktop["silentAutostart"], true);
     }
 
+    /// 启动页与重连开关分别保存，不能覆盖退出状态或接受任意路由。
+    #[test]
+    fn startup_preferences_preserve_last_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage {
+            settings: dir.path().join("settings.yml"),
+            local: dir.path().join("data"),
+        };
+        fs::write(&storage.settings, "lastConnected: true\n").unwrap();
+        for enabled in [false, true] {
+            let change = json!({
+                "action":"preference", "key":"restoreConnectionOnStartup", "value":enabled
+            });
+            execute_in(&storage, serde_json::from_value(change).unwrap()).unwrap();
+            let value = json!({"page":"nodes", "remember":enabled});
+            let change = json!({"action":"startupPage", "value":value});
+            execute_in(&storage, serde_json::from_value(change).unwrap()).unwrap();
+            let view = execute_in(&storage, Request::Load).unwrap();
+            assert_eq!(view["settings"]["startupPage"], value);
+            assert_eq!(view["settings"]["restoreConnectionOnStartup"], enabled);
+            assert!(storage.read_settings().unwrap().last_connected);
+        }
+        let invalid = json!({"page":"logs?filter=example", "remember":true});
+        assert!(serde_json::from_value::<StartupPage>(invalid).is_err());
+    }
+
     /// 修改一类日志的分页大小，不覆盖另一类或改变保留天数。
     #[test]
     fn log_page_sizes_persist_independently() {
@@ -1434,6 +1847,36 @@ mod tests {
         assert_eq!(view["settings"]["coreLogPageSize"], 20);
         assert_eq!(view["settings"]["clientLogPageSize"], 50);
         assert_eq!(view["settings"]["logRetentionDays"], 7);
+    }
+
+    /// 自定义顺序能跨重启保留，校验失败不覆盖旧值，恢复默认后不再固化内置网址。
+    #[test]
+    fn service_sites_are_saved_separately_from_profile_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage {
+            settings: dir.path().join("settings.yml"),
+            local: dir.path().join("data"),
+        };
+        let sites = |sites| execute_in(&storage, Request::ServiceSites { sites });
+        let mut edited = service_check::defaults();
+        edited.reverse();
+        edited[0].name = "测试".into();
+        edited[0].url = "https://example.com/custom".into();
+        let saved = sites(Some(edited.clone())).unwrap();
+        assert_eq!(sites(None).unwrap(), saved);
+        assert_eq!(saved["sites"][0]["name"], "测试");
+        assert!(
+            !execute_in(&storage, Request::Load)
+                .unwrap()
+                .to_string()
+                .contains("example.com/custom")
+        );
+        edited[0].url = "file:///example".into();
+        assert!(sites(Some(edited)).is_err());
+        assert_eq!(sites(None).unwrap(), saved);
+        assert_eq!(sites(Some(vec![])).unwrap()["sites"], json!([]));
+        sites(Some(service_check::defaults())).unwrap();
+        assert!(storage.read_settings().unwrap().service_sites.is_none());
     }
 
     /// 检查旧配置的读写兼容性，单项变更不能重置桌面设置、更新渠道或其他偏好。
@@ -1502,8 +1945,10 @@ mod tests {
                 "connectionEnabled": false,
                 "lastConnected": false,
                 "systemProxy": true,
+                "disconnectOnSwitch": false,
                 "trafficRetentionDays": 30,
-                "connectionRetentionDays": 30,
+                "nodeQualityRetentionDays": 30,
+                "connectionRetentionDays": 7,
                 "logRetentionDays": 30,
                 "activeProfile": null
             })
@@ -1584,9 +2029,13 @@ mod tests {
         replace(&storage.settings, b"dark: true\ntrafficRetentionDays: 12\n").unwrap();
         let view = execute_in(&storage, Request::Load).unwrap();
         assert_eq!(view["settings"]["trafficRetentionDays"], 12);
-        assert_eq!(view["settings"]["connectionRetentionDays"], 30);
+        assert_eq!(view["settings"]["connectionRetentionDays"], 7);
         assert_eq!(view["settings"]["logRetentionDays"], 30);
         let change = |scope, days| execute_in(&storage, Request::HistoryRetention { scope, days });
+        assert_eq!(quality_hours(&storage.settings).unwrap(), 720);
+        change(HistoryScope::NodeQuality, 90).unwrap();
+        assert!(change(HistoryScope::NodeQuality, 0).is_err());
+        assert!(change(HistoryScope::NodeQuality, 366).is_err());
         change(HistoryScope::Connection, 1).unwrap();
         assert_eq!(history_hours(&storage.settings).unwrap(), (24, 720));
         assert_eq!(
@@ -1599,6 +2048,7 @@ mod tests {
         let saved = fs::read(&storage.settings).unwrap();
         assert!(change(HistoryScope::Log, 366).is_err());
         assert!(change(HistoryScope::Connection, 0).is_err());
+        assert_eq!(quality_hours(&storage.settings).unwrap(), 90 * 24);
         assert_eq!(saved, fs::read(&storage.settings).unwrap());
         assert_eq!(history_hours(&storage.settings).unwrap(), (24, 365 * 24));
         assert_eq!(
@@ -1858,8 +2308,8 @@ mod tests {
         let result = edit(&updated).unwrap();
         assert_eq!(result["profiles"][1]["settings"]["mode"], "直连");
         assert!(edit(original).is_err());
-        assert_eq!(fs::read_to_string(storage.profile(b)).unwrap(), updated);
-        assert_eq!(fs::read_to_string(storage.profile(a)).unwrap(), original);
+        assert_eq!(storage.yaml(b).unwrap(), updated);
+        assert_eq!(storage.yaml(a).unwrap(), original);
         run(Request::Selection {
             id: b,
             change: SelectionChange::Field {
@@ -1908,7 +2358,13 @@ mod tests {
         assert_eq!(before["settings"]["systemProxy"], false);
         assert_eq!(before["settings"]["connectionEnabled"], false);
         assert!(!storage.selection(first).exists());
-        for key in ["systemProxy", "connectionEnabled", "sidebarCollapsed"] {
+        assert_eq!(before["settings"]["disconnectOnSwitch"], false);
+        for key in [
+            "systemProxy",
+            "connectionEnabled",
+            "sidebarCollapsed",
+            "disconnectOnSwitch",
+        ] {
             run(
                 serde_json::from_value(json!({"action":"preference","key":key,"value":true}))
                     .unwrap(),
@@ -1939,6 +2395,7 @@ mod tests {
         assert_eq!(other["settings"]["dark"], true);
         assert_eq!(other["settings"]["sidebarCollapsed"], true);
         assert_eq!(other["settings"]["connectionEnabled"], true);
+        assert_eq!(other["settings"]["disconnectOnSwitch"], true);
         run(Request::Activate { id: first });
         // 以新订阅原文替换旧文件，读取时本地项仍按 UUID 与原文关联。
         let new_raw = "proxies: [{name: Node-A, type: ss}]\nproxy-groups: [{name: main, type: select, proxies: [Node-A]}]\nmode: direct\ntun: {enable: true}\n";
@@ -2002,10 +2459,7 @@ mod tests {
         request["revision"] = saved["view"]["revision"].clone();
         let reset = run(request).unwrap();
         assert_eq!(reset["view"]["overridden"], json!([]));
-        assert_eq!(
-            fs::read_to_string(storage.profile(Uuid::parse_str(id).unwrap())).unwrap(),
-            content
-        );
+        assert_eq!(storage.yaml(Uuid::parse_str(id).unwrap()).unwrap(), content);
     }
 
     /// 标记缺失时保持安装版行为，标记中的任意内容不能把配置重定向到其他位置。
@@ -2018,6 +2472,48 @@ mod tests {
         fs::write(dir.path().join("ClashBee.portable"), "../elsewhere").unwrap();
         assert_eq!(portable_data(&exe), Some(dir.path().join("data")));
         assert!(!dir.path().join("data").exists());
+    }
+
+    /// 分流摘要、单项明细和原集合编辑器共用版本。翻页和删除后仍按稳定 ID 写入。
+    #[test]
+    fn rule_workspace_shares_revisions_and_restricts_detail_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage {
+            settings: dir.path().join("settings.yml"),
+            local: dir.path().join("data"),
+        };
+        let run = |request: Value| execute_in(&storage, serde_json::from_value(request).unwrap());
+        let content = "mixed-port: 18800\nproxies: [{name: node, type: direct}]\nrules: ['DOMAIN,a.test,node', 'MATCH,DIRECT']\nsub-rules: {work: ['DOMAIN,inner.test,DIRECT']}\n";
+        let snapshot =
+            run(json!({"action":"importFile","name":"Rules","content":content})).unwrap();
+        let id = &snapshot["profiles"][0]["id"];
+        let load = json!({"action":"enhancement","area":"ruleIndex","id":id});
+        let first = run(load.clone()).unwrap();
+        let original = &first["view"];
+        assert!(!first.to_string().contains("inner.test"));
+        let mut detail = load.clone();
+        detail["detail"] = json!(["sub-rules", original["sub-rules"][0]["id"]]);
+        let expanded = run(detail.clone()).unwrap();
+        assert_eq!(expanded["view"]["revision"], original["revision"]);
+        assert_eq!(
+            expanded["view"]["item"]["value"]["rules"][0],
+            "DOMAIN,inner.test,DIRECT"
+        );
+        let mut edit = load.clone();
+        edit["revision"] = original["revision"].clone();
+        edit["change"] = json!({"section":"proxies","kind":"reset"});
+        assert!(run(edit.clone()).is_err());
+        edit["change"] = json!({"section":"rules","kind":"delete","id":original["rules"][0]["id"]});
+        let saved = run(edit.clone()).unwrap();
+        assert_eq!(saved["view"]["rules"][0]["source"], "deleted");
+        assert_eq!(saved["profile"]["rules"][0]["type"], "MATCH");
+        assert_eq!(saved["view"], run(load).unwrap()["view"]);
+        assert_ne!(
+            original["revision"],
+            run(detail).unwrap()["view"]["revision"]
+        );
+        edit["area"] = json!("collections");
+        assert!(run(edit).is_err());
     }
 
     /// 应用面板与主规则共享持久化和版本保护，界面不接收节点密码或其他订阅规则。
@@ -2061,7 +2557,8 @@ mod tests {
         assert_eq!(report["total"], 5);
         assert_eq!(report["issues"], json!([]));
         let stats = run(json!({"action":"ruleStats","id":id})).unwrap();
-        assert_eq!(stats["days"], 30);
+        // 规则命中沿用连接历史窗口，与节点质量和流量统计的保留时间无关。
+        assert_eq!(stats["days"], 7);
         assert_eq!(stats["rows"][0], json!([0, 0]));
         assert_eq!(run(load.clone()).unwrap()["view"], saved["view"]);
         let editor = run(json!({"action":"enhancement","area":"collections","id":id})).unwrap();
@@ -2074,9 +2571,70 @@ mod tests {
         assert!(run(request.clone()).is_err());
         request["revision"] = saved["view"]["revision"].clone();
         assert_eq!(run(request).unwrap()["view"], initial["view"]);
+        assert_eq!(storage.yaml(Uuid::parse_str(id).unwrap()).unwrap(), content);
+    }
+
+    /// 同名节点跨订阅隔离，替换原文后保留本地展示信息，超长输入不覆盖已保存内容。
+    #[test]
+    fn node_notes_are_local_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage {
+            settings: dir.path().join("settings.yml"),
+            local: dir.path().join("data"),
+        };
+        let raw = "proxies: [{name: node, type: ss}]";
+        let import = || {
+            let view = execute_in(
+                &storage,
+                Request::ImportFile {
+                    name: "test".into(),
+                    content: raw.into(),
+                },
+            )
+            .unwrap();
+            Uuid::parse_str(view["profiles"][0]["id"].as_str().unwrap()).unwrap()
+        };
+        let id = import();
+        let edit = |alias: &str, note: &str| {
+            let change = serde_json::from_value(json!({
+                "kind":"nodeNote", "name":"node", "value":{"alias":alias,"note":note}
+            }))
+            .unwrap();
+            execute_in(&storage, Request::Selection { id, change })
+        };
+        let limit = "中🐝".repeat(10);
+        let saved = edit(" 主力 ", &limit).unwrap();
+        assert_eq!(saved["nodeNotes"]["node"]["alias"], "主力");
+        assert_eq!(saved["choices"], json!({}));
         assert_eq!(
-            fs::read_to_string(storage.profile(Uuid::parse_str(id).unwrap())).unwrap(),
-            content
+            edit("其他", &format!("{limit}字")).unwrap_err(),
+            "节点备注最多 20 个字"
+        );
+        assert_eq!(storage.yaml(id).unwrap(), raw);
+        let other = import();
+        assert_ne!(id, other);
+        assert!(!storage.selection(other).exists());
+        storage
+            .write_raw(id, raw.replace("ss", "trojan").as_bytes())
+            .unwrap();
+        let view = execute_in(&storage, Request::Load).unwrap();
+        assert!(view["profiles"][0]["selection"].is_null());
+        assert_eq!(view["profiles"][1]["selection"], saved);
+        assert_eq!(
+            edit("", "备注").unwrap()["nodeNotes"]["node"]["note"],
+            "备注"
+        );
+        assert_eq!(
+            edit("别名", "").unwrap()["nodeNotes"]["node"]["alias"],
+            "别名"
+        );
+        assert_eq!(edit(" ", "").unwrap()["nodeNotes"], json!({}));
+        assert!(
+            storage
+                .overrides::<Value>(id)
+                .unwrap()
+                .get("nodeNotes")
+                .is_none()
         );
     }
 
@@ -2109,6 +2667,13 @@ mod tests {
                 group: "group".into(),
                 order: "delay".into(),
             },
+            SelectionChange::Favorite {
+                name: "node".into(),
+                value: true,
+            },
+            SelectionChange::HomeGroups {
+                names: vec!["group".into()],
+            },
             SelectionChange::Field {
                 key: "ipv6".into(),
                 value: json!(false),
@@ -2140,8 +2705,40 @@ mod tests {
         let again = execute_in(&storage, Request::Load).unwrap();
         assert_eq!(again["settings"]["dark"], true);
         assert_eq!(again["profiles"][0]["selection"]["sorts"]["group"], "delay");
+        assert_eq!(
+            again["profiles"][0]["selection"]["homeGroups"],
+            json!(["group"])
+        );
+        assert_eq!(
+            again["profiles"][0]["selection"]["favorites"],
+            json!(["node"])
+        );
+        let change =
+            serde_json::from_value(json!({"kind":"favorite","name":"node","value":false})).unwrap();
+        let cleared = execute_in(&storage, Request::Selection { id, change }).unwrap();
+        assert_eq!(cleared["favorites"], json!([]));
+        assert_eq!(cleared["homeGroups"], json!(["group"]));
+        let change = serde_json::from_value(json!({"kind":"homeGroups","names":[]})).unwrap();
+        execute_in(&storage, Request::Selection { id, change }).unwrap();
+        let reloaded = execute_in(&storage, Request::Load).unwrap();
+        assert_eq!(
+            reloaded["profiles"][0]["selection"]["homeGroups"],
+            json!([])
+        );
+        assert_eq!(
+            reloaded["profiles"][0]["selection"]["choices"]["group"],
+            "node"
+        );
+        assert_eq!(cleared["choices"]["group"], "node");
+        assert!(
+            storage
+                .overrides::<Value>(id)
+                .unwrap()
+                .get("favorites")
+                .is_none()
+        );
         assert_eq!(again["profiles"].as_array().unwrap().len(), 1);
         assert_eq!(again["profiles"][0]["selection"]["local"]["ipv6"], false);
-        assert_eq!(fs::read_to_string(storage.profile(id)).unwrap(), content);
+        assert_eq!(storage.yaml(id).unwrap(), content);
     }
 }

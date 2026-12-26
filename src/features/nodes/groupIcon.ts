@@ -9,12 +9,8 @@ function leadingEmoji(text: string) {
   return first && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(first) ? first : ''
 }
 
-/** 使用图片元素加载常规地址和内嵌图像。只处理图片，不把订阅字符串插入 DOM。 */
+/** 仅使用订阅内嵌的图片。远程地址直接回退到本地标识，首次展示也不发出请求。 */
 function imageSource(icon: string) {
-  if (/^https?:\/\//i.test(icon) && URL.canParse(icon)) {
-    const url = new URL(icon)
-    if (!url.username && !url.password) return url.href
-  }
   if (/^data:image\/[\w.+-]+[;,]/i.test(icon)) {
     // 未编码的 SVG 颜色值包含 #，需要避免被浏览器当成地址片段。
     return icon.replaceAll('#', '%23')

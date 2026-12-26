@@ -3,6 +3,7 @@ use super::{Engine, Result, STATE, api, check};
 #[cfg(windows)]
 use super::{Plan, Request, Runtime};
 use crate::config::delay::Options;
+use crate::mihomo::traffic::quality::{Batch, Destination};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -40,6 +41,8 @@ struct Entry {
 #[derive(Deserialize)]
 struct Sample {
     delay: u64,
+    /// 内核探测的完成时间，仅用于比较最近一次探测和手动测速。
+    time: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -62,7 +65,7 @@ struct Providers {
 }
 
 /// 前端节点的 id 与现有选择和排序约定一致。静态节点同名时只显示一次。
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Node {
     id: String,
     name: String,
@@ -73,6 +76,9 @@ struct Node {
     alive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     delay: Option<u64>,
+    /// 保留失败探测的时间，避免上一次手测成功掩盖新的失败。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tested: Option<i64>,
 }
 
 /// 包括内核自己的 GLOBAL，原样保留可选成员顺序和当前实际选择。
@@ -82,6 +88,9 @@ struct Group {
     kind: String,
     all: Vec<String>,
     now: Option<String>,
+    /// 多个来源共用同一节点名时，单独返回本组选中来源的记录。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<Node>,
 }
 
 #[derive(Serialize)]
@@ -105,6 +114,9 @@ struct Catalog {
     nodes: Vec<Node>,
     groups: BTreeMap<String, Group>,
     providers: Vec<Summary>,
+    /// 展示时同名节点只保留第一项，缓存还需区分其他组实际使用的集合。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    additional: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     sources: HashMap<String, Sources>,
 }
@@ -137,37 +149,54 @@ fn group_kind(kind: &str) -> String {
 }
 
 impl Catalog {
-    /// 同一名字只有一个展示项，但保留所有实际可用的测速入口。
-    fn add(&mut self, name: &str, item: &Entry, protocol: &str, provider: Option<&str>) {
+    /// 首个来源进入节点列表，返回同名的其他来源供组卡片消歧，同时保留全部测速入口。
+    fn add(
+        &mut self,
+        name: &str,
+        item: &Entry,
+        protocol: &str,
+        provider: Option<&str>,
+    ) -> Option<Node> {
         if !leaf(name, item) {
-            return;
+            return None;
         }
         let sources = self.sources.entry(name.to_owned()).or_default();
         let seen = sources.direct || !sources.providers.is_empty();
         if let Some(provider) = provider {
             if !sources.providers.iter().any(|p| p == provider) {
                 sources.providers.push(provider.to_owned());
+                if seen {
+                    self.additional
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push(provider.to_owned());
+                }
             }
         } else {
             sources.direct = true;
         }
-        if seen {
-            return;
-        }
-        let delay = item
-            .history
-            .as_ref()
-            .and_then(|list| list.last())
+        let last = item.history.as_ref().and_then(|list| list.last());
+        let tested = last
+            .and_then(|sample| sample.time.as_deref())
+            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+            .map(|time| time.timestamp_millis());
+        let delay = last
             .map(|r| r.delay)
             .filter(|ms| *ms > 0 && item.alive != Some(false));
-        self.nodes.push(Node {
+        let node = Node {
             id: name.to_owned(),
             name: name.to_owned(),
             protocol: protocol.to_owned(),
             provider: provider.map(str::to_owned),
             alive: item.alive,
             delay,
-        });
+            tested,
+        };
+        if seen {
+            return Some(node);
+        }
+        self.nodes.push(node);
+        None
     }
 
     /// 顺序沿用订阅中声明的节点、集合和集合内的实际顺序，每次从当前内核重建，刷新后不残留旧节点。
@@ -193,6 +222,7 @@ impl Catalog {
                         kind: group_kind(&item.kind),
                         all,
                         now: item.now.filter(|s| !s.is_empty()),
+                        probe: None,
                     },
                 );
             } else if !catalog.sources.contains_key(&name)
@@ -202,6 +232,7 @@ impl Catalog {
                 catalog.add(&name, &item, &item.kind, None);
             }
         }
+        let mut duplicates = Vec::new();
         for (name, _) in data["proxy-providers"].as_object().into_iter().flatten() {
             let provider = providers
                 .providers
@@ -212,7 +243,9 @@ impl Catalog {
                 .unwrap_or_default();
             let mut count = 0;
             for item in nodes.iter().filter(|n| leaf(&n.name, n)) {
-                catalog.add(&item.name, item, &item.kind, Some(name));
+                if let Some(node) = catalog.add(&item.name, item, &item.kind, Some(name)) {
+                    duplicates.push(node);
+                }
                 count += 1;
             }
             catalog.providers.push(Summary {
@@ -222,6 +255,33 @@ impl Catalog {
                     .and_then(|p| p.updated_at.clone())
                     .filter(|s| !s.is_empty()),
             });
+        }
+        // 仅同名项需要按组消歧，复用手测的来源选择规则，不向列表添加重复节点。
+        if !duplicates.is_empty() {
+            let probes: HashMap<_, _> = catalog
+                .nodes
+                .iter()
+                .chain(&duplicates)
+                .map(|node| ((node.name.as_str(), node.provider.as_deref()), node))
+                .collect();
+            for spec in data["proxy-groups"].as_array().into_iter().flatten() {
+                let Some(group) = spec["name"]
+                    .as_str()
+                    .and_then(|key| catalog.groups.get_mut(key))
+                else {
+                    continue;
+                };
+                let Some(name) = group
+                    .now
+                    .as_deref()
+                    .filter(|n| catalog.additional.contains_key(*n))
+                else {
+                    continue;
+                };
+                if let Ok(provider) = catalog.sources[name].preferred(spec, name) {
+                    group.probe = probes.get(&(name, provider)).copied().cloned();
+                }
+            }
         }
         catalog
     }
@@ -358,6 +418,110 @@ impl Sources {
     }
 }
 
+/// 根据现有成员快照建立手测索引。不访问控制器，也不让测速 URL、节点凭据进入页面或数据库。
+pub(crate) fn delay_scopes(
+    data: &Value,
+    options: &Options,
+    groups: BTreeMap<String, Vec<String>>,
+    providers: Vec<(String, Option<String>, Vec<String>)>,
+) -> HashMap<String, HashMap<String, Uuid>> {
+    let mut catalog = Catalog::default();
+    let mut identities = HashMap::new();
+    for node in data["proxies"].as_array().into_iter().flatten() {
+        if let Some(name) = node["name"].as_str() {
+            catalog.sources.entry(name.to_owned()).or_default().direct = true;
+            identities.insert(name, Sha256::digest(node.to_string()));
+        }
+    }
+    // 集合更新后可能复用节点名，版本与集合定义均参与标识。
+    let mut versions = HashMap::new();
+    for (provider, version, names) in providers {
+        let spec = &data["proxy-providers"][&provider];
+        if spec.is_null() {
+            continue;
+        }
+        versions.insert(
+            provider.clone(),
+            Sha256::digest(json!([provider, version, spec]).to_string()),
+        );
+        for name in names {
+            catalog
+                .sources
+                .entry(name)
+                .or_default()
+                .providers
+                .push(provider.clone());
+        }
+    }
+    for (name, all) in groups {
+        catalog.groups.insert(
+            name,
+            Group {
+                kind: String::new(),
+                all,
+                now: None,
+                probe: None,
+            },
+        );
+    }
+    let specs: HashMap<_, _> = data["proxy-groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| Some((s["name"].as_str()?, s)))
+        .collect();
+    let mut scopes = HashMap::new();
+    for group in catalog.groups.keys() {
+        let real = match group.as_str() {
+            "\0global" => Some("GLOBAL"),
+            "" => None,
+            name => Some(name),
+        };
+        let mut keys = HashMap::new();
+        let mut targets = HashMap::new();
+        // 与单节点测速共用嵌套组展开顺序和同名来源解析，目标仍由发起测速的外层组决定。
+        for (name, owner) in catalog.members(group).unwrap_or_default() {
+            let spec = if group == "\0global" {
+                &Value::Null
+            } else {
+                specs.get(owner).copied().unwrap_or(&Value::Null)
+            };
+            let source = &catalog.sources[name];
+            // 大型静态订阅无同名集合需要消歧，避免为每个节点反复扫描整组列表。
+            let provider = if source.direct && source.providers.is_empty() {
+                None
+            } else {
+                let Ok(provider) = source.preferred(spec, name) else {
+                    continue;
+                };
+                provider
+            };
+            let identity = match provider {
+                Some(p) => &versions[p],
+                None => &identities[name],
+            };
+            let Some(target) = targets
+                .entry(provider)
+                .or_insert_with(|| options.resolve(data, real, provider).ok())
+            else {
+                continue;
+            };
+            // 固定长度摘要只用于匹配，不落盘节点名或完整目标。分组名与测速批量不影响结果。
+            let hash = Sha256::new()
+                .chain_update(identity)
+                .chain_update(name)
+                .chain_update(target.timeout.to_be_bytes())
+                .chain_update(&target.url)
+                .finalize();
+            let mut key = [0; 16];
+            key.copy_from_slice(&hash[..16]);
+            keys.insert(name.to_owned(), Uuid::from_bytes(key));
+        }
+        scopes.insert(group.clone(), keys);
+    }
+    scopes
+}
+
 /// 校验在普通进程和服务端分别执行。拒绝空名、重复名和过大批次，单节点的结果按输入位置回填。
 fn validate(names: &[String]) -> Result<()> {
     if names.len() > 128 {
@@ -433,7 +597,7 @@ impl Controller<'_> {
         names: &[String],
         group: Option<&str>,
         options: &Options,
-    ) -> Result<Value> {
+    ) -> Result<Batch> {
         validate(names)?;
         let catalog = self.catalog(data)?;
         let jobs = catalog.jobs(data, names, group, options)?;
@@ -457,7 +621,20 @@ impl Controller<'_> {
             let providers = self.get("providers/proxies")?;
             catalog.verify_sources(&providers, &jobs)?;
         }
-        Ok(json!(values))
+        // 从实际发出的任务取得目标。不能用组默认值替代集合自己的测速地址。
+        let targets = jobs
+            .iter()
+            .map(|job| {
+                Destination::new(
+                    job.args["url"].as_str().unwrap_or_default(),
+                    job.args["timeout"].as_u64().unwrap_or_default(),
+                )
+            })
+            .collect();
+        Ok(Batch {
+            values: json!(values),
+            targets,
+        })
     }
 }
 
@@ -512,7 +689,7 @@ enum Query<'a> {
 }
 
 /// 获取内核句柄后先释放管理锁，切换订阅、重启或断开时丢弃上一实例迟到的结果。
-fn dispatch(id: Uuid, query: Query<'_>) -> Result<Option<Value>> {
+fn dispatch(id: Uuid, query: Query<'_>) -> Result<Option<Reply>> {
     let (identity, prefix, task) = {
         let mut state = STATE.lock().map_err(|_| "内核管理暂时不可用")?;
         check(&mut state);
@@ -530,7 +707,7 @@ fn dispatch(id: Uuid, query: Query<'_>) -> Result<Option<Value>> {
             Query::Load(rev) => rev.and_then(|r| r.strip_prefix(&prefix)),
             Query::Delay(..) => None,
         };
-        let task: Box<dyn FnOnce() -> Result<Value> + '_> = match &active.core {
+        let task: Box<dyn FnOnce() -> Result<Reply> + '_> = match &active.core {
             Engine::Local(rt) => {
                 let (client, base, secret) =
                     (rt.client.clone(), rt.base.clone(), rt.secret.clone());
@@ -542,10 +719,12 @@ fn dispatch(id: Uuid, query: Query<'_>) -> Result<Option<Value>> {
                         secret: &secret,
                     };
                     match query {
-                        Query::Load(_) => core.catalog(&data)?.response(id, known),
-                        Query::Delay(names, group, options) => {
-                            core.measure(&data, names, group, options)
+                        Query::Load(_) => {
+                            core.catalog(&data)?.response(id, known).map(Reply::Catalog)
                         }
+                        Query::Delay(names, group, options) => core
+                            .measure(&data, names, group, options)
+                            .map(Reply::Measured),
                     }
                 })
             }
@@ -562,7 +741,20 @@ fn dispatch(id: Uuid, query: Query<'_>) -> Result<Option<Value>> {
                         options: options.clone(),
                     },
                 };
-                Box::new(move || ch.call(&request))
+                let plan = matches!(query, Query::Delay(..)).then(|| inputs(&active.plan.data));
+                Box::new(move || {
+                    let value = ch.call(&request)?;
+                    match query {
+                        Query::Load(_) => Ok(Reply::Catalog(value)),
+                        Query::Delay(names, group, options) => Ok(Reply::Measured(Batch::service(
+                            value,
+                            plan.as_ref().ok_or(READ)?,
+                            names,
+                            group,
+                            options,
+                        ))),
+                    }
+                })
             }
         };
         (active.identity, prefix, task)
@@ -577,7 +769,7 @@ fn dispatch(id: Uuid, query: Query<'_>) -> Result<Option<Value>> {
     {
         return Err(CHANGED.into());
     }
-    if matches!(query, Query::Load(_)) {
+    if let Reply::Catalog(value) = &mut value {
         if value["id"].as_str() != Some(id.to_string().as_str()) {
             return Err(CHANGED.into());
         }
@@ -587,9 +779,19 @@ fn dispatch(id: Uuid, query: Query<'_>) -> Result<Option<Value>> {
     Ok(Some(value))
 }
 
+/// 额外的测速目标只在客户端归档使用，原有前端与服务管道仍只传延迟数组。
+enum Reply {
+    Catalog(Value),
+    Measured(Batch),
+}
+
 /// 无活动会话时只返回离线标记，不下载集合或在后台启动内核。
 pub(crate) fn load(id: Uuid, revision: Option<&str>) -> Result<Value> {
-    Ok(dispatch(id, Query::Load(revision))?.unwrap_or_else(|| json!({"id":id,"online":false})))
+    match dispatch(id, Query::Load(revision))? {
+        Some(Reply::Catalog(value)) => Ok(value),
+        None => Ok(json!({"id":id,"online":false})),
+        _ => Err(READ.into()),
+    }
 }
 
 /// 离线时由上层选择专用静态测速内核；在线失败不能退回旧订阅测试同名节点。
@@ -598,9 +800,13 @@ pub(crate) fn delay(
     names: &[String],
     group: Option<&str>,
     options: &Options,
-) -> Result<Option<Value>> {
+) -> Result<Option<Batch>> {
     validate(names)?;
-    dispatch(id, Query::Delay(names, group, options))
+    match dispatch(id, Query::Delay(names, group, options))? {
+        Some(Reply::Measured(batch)) => Ok(Some(batch)),
+        None => Ok(None),
+        _ => Err(FAILED.into()),
+    }
 }
 
 /// 管道端也按当前持有的计划和实际运行内核获取快照，仅返回脱敏投影。
@@ -630,6 +836,7 @@ pub(super) fn service_delay(
         secret: &rt.secret,
     }
     .measure(&plan.data, names, group, options)
+    .map(|batch| batch.values)
 }
 
 #[cfg(test)]
@@ -653,7 +860,7 @@ mod tests {
         let live=serde_json::from_value(json!({"proxies":{
             "DIRECT":{"type":"Direct"},
             "PASS-RULE":{"type":"PassRule"},
-            "shared":{"type":"Shadowsocks","server":"private-host","alive":true,"history":[{"delay":10},{"delay":11}]},
+            "shared":{"type":"Shadowsocks","server":"private-host","alive":true,"history":[{"delay":10},{"delay":11,"time":"2026-01-01T08:00:00.123456+08:00"}]},
             "GLOBAL":{"type":"Selector","now":"Root","all":["DIRECT","Root","shared"]},
             "Root":{"type":"Selector","now":"shared","all":["Nested","shared","P/one","DIRECT"]},
             "Nested":{"type":"URLTest","now":"Q:two","all":["Root","Q:two"]},
@@ -661,8 +868,8 @@ mod tests {
         }})).unwrap();
         let providers=serde_json::from_value(json!({"providers":{
             "P":{"vehicleType":"HTTP","updatedAt":"2026-01-02T03:04:05Z","url":"private-provider-url",
-                "proxies":[{"name":"P/one","type":"Vmess","password":"private-node","alive":false,"history":[{"delay":89}]},
-                    {"name":"shared","type":"Http"}]},
+                "proxies":[{"name":"P/one","type":"Vmess","password":"private-node","alive":false,"history":[{"delay":89,"time":"2026-01-01T00:00:03Z"}]},
+                    {"name":"shared","type":"Http","history":[{"delay":42}]}]},
             "Q":{"vehicleType":"File","proxies":[{"name":"Q:two","type":"Trojan"}]},
             "Root":{"vehicleType":"Compatible","proxies":[{"name":"duplicate","type":"Direct"}]}
         }})).unwrap();
@@ -670,6 +877,55 @@ mod tests {
         assert!(!data.to_string().contains("private-"));
         let catalog = Catalog::build(&data, live, providers);
         (data, catalog)
+    }
+
+    /// 同节点同目标跨组共享，地址、超时时间、节点定义和提供者版本分别参与失效判断。
+    #[test]
+    fn delay_scopes_follow_effective_target_and_source() {
+        let mut data = json!({
+            "proxies":[{"name":"shared","type":"ss","server":"one"}],
+            "proxy-groups":[
+                {"name":"A","proxies":["shared"],"url":"http://127.0.0.1/a"},
+                {"name":"B","proxies":["shared"],"url":"http://127.0.0.1/a","timeout":5000},
+                {"name":"C","proxies":["shared"],"url":"http://127.0.0.1/b"},
+                {"name":"D","proxies":["shared"],"url":"http://127.0.0.1/a","timeout":1200},
+                {"name":"P","use":["cloud"]},
+                {"name":"Q","use":["cloud"],"url":"http://127.0.0.1/a"},
+                {"name":"Nested","proxies":["P"]}
+            ],
+            "proxy-providers":{"cloud":{"health-check":{"url":"http://127.0.0.1/a"}}}
+        });
+        let index = |data: &Value, options: &Options, version: &str| {
+            let mut groups: BTreeMap<_, _> = ["A", "B", "C", "D", "P", "Q"]
+                .into_iter()
+                .map(|g| (g.to_string(), vec!["shared".into()]))
+                .collect();
+            groups.insert("Nested".into(), vec!["P".into()]);
+            delay_scopes(
+                data,
+                options,
+                groups,
+                vec![("cloud".into(), Some(version.into()), vec!["shared".into()])],
+            )
+        };
+        let opts = Options::default();
+        let keys = index(&data, &opts, "1");
+        let a = keys["A"]["shared"];
+        assert_eq!(a, keys["B"]["shared"]);
+        assert_ne!(a, keys["C"]["shared"]);
+        assert_ne!(a, keys["D"]["shared"]);
+        let p = keys["P"]["shared"];
+        assert_ne!(a, p);
+        assert_eq!(p, keys["Q"]["shared"]);
+        assert_eq!(p, keys["Nested"]["shared"]);
+        assert_ne!(p, index(&data, &opts, "2")["P"]["shared"]);
+        let local =
+            serde_json::from_value(json!({"url":"http://127.0.0.1/a","timeout":5000})).unwrap();
+        let overrides = index(&data, &local, "1");
+        assert_eq!(a, overrides["C"]["shared"]);
+        assert_eq!(a, overrides["D"]["shared"]);
+        data["proxies"][0]["server"] = json!("two");
+        assert_ne!(a, index(&data, &opts, "1")["A"]["shared"]);
     }
 
     #[test]
@@ -680,14 +936,20 @@ mod tests {
         assert_eq!(response["nodes"].as_array().unwrap().len(), 3);
         assert_eq!(response["nodes"][0]["name"], "shared");
         assert_eq!(response["nodes"][0]["delay"], 11);
+        assert_eq!(response["nodes"][0]["tested"], 1767225600123_i64);
+        assert_eq!(response["additional"]["shared"], json!(["P"]));
         assert_eq!(response["nodes"][1]["provider"], "P");
         assert_eq!(response["nodes"][1]["alive"], false);
         assert!(response["nodes"][1].get("delay").is_none());
+        assert_eq!(response["nodes"][1]["tested"], 1767225603000_i64);
+        assert!(response["nodes"][2].get("tested").is_none());
         assert_eq!(
             response["groups"]["GLOBAL"]["all"],
             json!(["DIRECT", "Root", "shared"])
         );
         assert_eq!(response["groups"]["Root"]["now"], "shared");
+        assert_eq!(response["groups"]["Root"]["probe"]["delay"], 42);
+        assert_eq!(response["groups"]["Root"]["probe"]["provider"], "P");
         assert_eq!(response["groups"]["Nested"]["type"], "url-test");
         assert_eq!(response["providers"].as_array().unwrap().len(), 2);
         assert_eq!(response["providers"][0]["count"], 2);

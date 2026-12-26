@@ -19,7 +19,7 @@ const selected = computed<Language>({
       <label for="ui-language">{{ t('界面语言') }}</label>
       <small>{{ t('自动模式跟随系统语言', 'Auto uses the system language') }}</small>
     </div>
-    <div class="picker">
+    <div class="pref-picker">
       <select
         id="ui-language"
         v-model="selected"
@@ -33,36 +33,3 @@ const selected = computed<Language>({
     </div>
   </div>
 </template>
-<style scoped>
-.picker {
-  position: relative;
-  width: min(132px, 44%);
-  flex: none;
-}
-.picker svg {
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--quiet);
-  pointer-events: none;
-}
-select {
-  appearance: none;
-  width: 100%;
-  padding: 7px 32px 7px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  color: var(--ink);
-  background: var(--subtle);
-  font-size: 13px;
-  font-weight: 500;
-}
-select:hover {
-  border-color: var(--brand);
-}
-option {
-  background: var(--card);
-  color: var(--ink);
-}
-</style>

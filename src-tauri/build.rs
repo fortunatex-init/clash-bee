@@ -193,10 +193,34 @@ fn windows_identity() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Linux 授权后的监管进程只依赖标准库，不加载 AppImage 的 WebKit 和桌面插件。
+fn linux_guard() {
+    let source = "src/platform/linux/tun_guard.rs";
+    let target = env::var("TARGET").unwrap();
+    let mut compiler = std::process::Command::new(env::var_os("RUSTC").unwrap());
+    if let Some(linker) = env::var_os("RUSTC_LINKER") {
+        compiler
+            .arg("-C")
+            .arg(format!("linker={}", PathBuf::from(linker).display()));
+    }
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("tun-guard");
+    let status = compiler
+        .args(["--edition=2024", "--target", &target, "-O", source, "-o"])
+        .arg(output)
+        .status()
+        .expect("无法构建 Linux TUN 监管进程");
+    assert!(status.success(), "Linux TUN 监管进程构建失败");
+    println!("cargo:rerun-if-changed={source}");
+    println!("cargo:rerun-if-changed=src/platform/sockets.rs");
+}
+
 /// Tauri 负责去掉目标三元组后缀，并把 sidecar 安装到客户端旁边。
 fn main() {
     prepare().expect("无法准备内置 Mihomo 正式版");
     geodata().expect("无法准备规则数据库");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        linux_guard();
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_identity().expect("无法准备 Windows 服务身份");
     }

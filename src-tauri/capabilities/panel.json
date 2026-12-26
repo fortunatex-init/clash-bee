@@ -1,0 +1,7 @@
+{
+  "identifier": "panel",
+  "description": "本地托盘面板仅接收展示快照和提交快捷操作，不直接访问配置或内核",
+  "local": true,
+  "windows": ["panel"],
+  "permissions": ["allow-panel-action", "allow-open-probe", "core:event:allow-listen", "core:event:allow-unlisten"]
+}

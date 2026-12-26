@@ -35,15 +35,23 @@ async function session(onClose: () => void) {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'ignore'],
   })
-  const queue: { resolve: (line: string) => void; reject: () => void }[] = []
+  const pending = new Map<number, { resolve: (line: string) => void; reject: () => void }>()
+  let sequence = 0
   let closed = false
-  /** Rust 逐行串行应答，按提交顺序返回给发出请求的页面。 */
-  createInterface({ input: child.stdout }).on('line', (line) => queue.shift()?.resolve(line))
+  // 下载与代理开关可乱序完成，制表符前的序号只用于本进程匹配回复。
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    const split = line.indexOf('\t')
+    if (split < 1) return
+    const id = Number(line.slice(0, split))
+    pending.get(id)?.resolve(line.slice(split + 1))
+    pending.delete(id)
+  })
   function fail() {
     if (closed) return
     closed = true
     onClose()
-    for (const job of queue.splice(0)) job.reject()
+    for (const job of pending.values()) job.reject()
+    pending.clear()
   }
   child.stdin.on('error', fail)
   child.on('error', fail)
@@ -56,8 +64,9 @@ async function session(onClose: () => void) {
     request: (body: string) =>
       new Promise<string>((resolve, reject) => {
         if (closed) return reject()
-        queue.push({ resolve, reject })
-        child.stdin.write(body + '\n')
+        const id = ++sequence
+        pending.set(id, { resolve, reject })
+        child.stdin.write(id + '\t' + body + '\n')
       }),
   }
 }

@@ -2,21 +2,28 @@ import { clientError, t, type Language } from '@/lib/i18n'
 import { askForService, serviceInfo, type ServiceAction, type ServiceInfo } from './tun'
 import { askSystemProxy } from './systemProxy'
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
-import type { Subscription, FieldId, SettingValue, NodeSort, DelaySettings } from '@/types/subscription'
-import type { BooleanPreference, GlobalPreferences, LogPageSize, UpdateSettings } from '@/types/globalConfig'
+import type { PageName } from '@/app/router'
+import type { Subscription, FieldId, SettingValue, NodeSort, NodeNote, DelaySettings } from '@/types/subscription'
+import type { BooleanPreference, GlobalPreferences, LogPageSize, ServiceSite, UpdateSettings } from '@/types/globalConfig'
 
 /** 启动、导入和刷新均使用后端过滤过的快照，前端不接触原始配置。 */
 export interface Snapshot {
+  /** 仅本次导入缺少流量入口、已保存但未切换时返回，不写入订阅偏好。 */
+  importNeedsInbound?: boolean
   /** 仅桌面进程首次加载时由原生端提供，重新读取配置不会触发连接。 */
   restoreConnection?: boolean
+  /** 仅在桌面进程首次加载时跳转，重载配置保持当前页面。 */
+  openPage?: PageName
   /** 仅本机主窗口首次成功加载配置时触发。 */
   checkUpdates?: boolean
   settings: Partial<GlobalPreferences> & { activeProfile: string | null }
   profiles: Subscription[]
+  /** 读取失败的条目只供订阅管理页恢复或删除，不参与连接和节点选择。 */
+  unavailableProfiles: Pick<Subscription, 'id' | 'name' | 'source'>[]
 }
 
 export type ImportRequest =
-  | { action: 'import'; address: string; name: string }
+  | { action: 'import'; address: string; name: string; route: Subscription['route'] }
   | { action: 'importFile'; content: string; name: string }
 /** 一次只提交当前用户操作，未触碰的配置由 Rust 从磁盘保留。 */
 export type SelectionChange =
@@ -25,6 +32,9 @@ export type SelectionChange =
   | { kind: 'node'; group: string; name: string }
   | { kind: 'delay'; key: keyof DelaySettings; value?: string | number }
   | { kind: 'sort'; group: string; order: NodeSort }
+  | { kind: 'favorite'; name: string; value: boolean }
+  | { kind: 'nodeNote'; name: string; value: NodeNote }
+  | { kind: 'homeGroups'; names: string[] }
 
 /** 日志历史由来源、时间和游标定位，不依赖当前订阅或代理是否运行。 */
 export type LogSource = 'core' | 'client'
@@ -43,6 +53,9 @@ type Request =
   | { action: 'simulationApps' }
   | { action: 'ruleConflicts' | 'ruleStats'; id: string }
   | { action: 'simulateRule'; id: string; process?: string; target?: string }
+  | { action: 'ruleSandbox'; id: string; revision: string; draft: {
+      kind: string; pattern: string; policy: string; position: number; days: number
+    } }
   | {
       action: 'connectionHistory'
       filter: {
@@ -55,11 +68,18 @@ type Request =
         page: number
         snapshot?: number
         flow: boolean
+        /** 回放只读取指定时段的连接区间，不分页、不查询流量。 */
+        replay?: boolean
+        replayStart?: number
+        /** 只计算整个回放范围的连接数峰值，明细由播放器分段请求。 */
+        replayOverview?: boolean
         /** 仅分流弹窗需要跨页汇总进程和历史出口。 */
         routing?: boolean
       }
     }
-  | { action: 'historyRetention'; scope: 'connection' | 'log'; days: number }
+  | { action: 'historyRetention'; scope: 'connection' | 'log' | 'nodeQuality'; days: number }
+  | { action: 'nodeQuality'; id: string; group?: string; name: string; days: number }
+  | { action: 'clearNodeQuality'; id: string }
   | { action: 'appIcons'; ids: string[]; known?: number }
   | { action: 'logPageSize'; source: LogSource; size: LogPageSize }
   | { action: 'logHistory'; filter: LogFilter & { pageSize: LogPageSize }; before?: number; known?: number }
@@ -74,11 +94,14 @@ type Request =
   | {
       action: 'enhancement'
       id: string
-      area: 'settings' | 'collections' | 'appRoutes'
+      area: 'settings' | 'collections' | 'appRoutes' | 'ruleIndex'
+      /** 仅展开规则集合、子规则时指定要读取的行。 */
+      detail?: [section: 'rule-providers' | 'sub-rules', id: string]
       revision?: string
       change?: unknown
     }
   | { action: 'language'; language: Language }
+  | { action: 'startupPage'; value: GlobalPreferences['startupPage'] }
   | { action: 'coreStatus' | 'coreRestart' }
   | { action: 'coreApi'; call: { op: string; args: Record<string, unknown> } }
   | { action: 'serviceStatus' | ServiceAction }
@@ -86,14 +109,27 @@ type Request =
   | { action: 'traffic'; start?: number; end?: number }
   | { action: 'clearTraffic' }
   | { action: 'checkService'; site: string; instance: string }
+  /** 每个节点单独测试，不能由界面提交临时网址、代理配置或端口。 */
+  | { action: 'arenaTest'; run: string; id: string; name: string; provider?: string; sites: string[] }
+  | { action: 'arenaStop'; run: string }
+  | { action: 'serviceSites'; sites?: ServiceSite[] }
+  | {
+      action: 'networkDiagnosis'
+      item: 'dns' | 'ports' | 'system' | 'tun' | 'service'
+      profile: string | null
+      instance?: string
+    }
   | { action: 'runtimeNodes'; id: string; revision?: string }
-  | { action: 'delay'; id: string; names: string[]; group?: string }
+  | { action: 'delay'; id: string; names: string[]; group?: string; scopes: (string | null)[] }
+  | { action: 'delayCache'; id: string; groups: Record<string, readonly string[]>
+      providers: [string, string | undefined, string[]][] }
   | ImportRequest
   | { action: 'schedule'; id: string; minutes: number | null }
   | { action: 'updateAddress'; id: string; original: string; address: string }
   | {
       action: 'updateProfile'
       id: string
+      route?: Subscription['route']
       name?: string
       original?: string
       address?: string
@@ -126,22 +162,30 @@ async function send<T>(request: Request): Promise<T> {
   return result.data
 }
 
-// 同一窗口内串行提交操作，防止连续更新和配置写入互相覆盖。
+// 普通写入保持提交顺序，网络订阅由原生端在下载完成后复核版本。
 let previous = Promise.resolve()
 function enqueue<T>(request: Request): Promise<T> {
+  // 缓存按磁盘生效的测速设置生成标识，必须等此前的本地修改落盘；读取不阻塞后续写入。
+  if (request.action === 'refresh' || request.action === 'import' || request.action === 'delayCache')
+    return previous.then(() => send<T>(request))
   // 节点读取和测速独立进行，不阻塞开关、选点和订阅切换等写入操作。
   if (
     request.action === 'preview' ||
     request.action === 'checkUpdate' ||
     request.action === 'backup' ||
     request.action === 'delay' ||
+    request.action === 'nodeQuality' ||
     request.action === 'checkService' ||
+    request.action === 'arenaTest' ||
+    request.action === 'arenaStop' ||
+    request.action === 'networkDiagnosis' ||
     request.action === 'runtimeNodes' ||
     request.action === 'traffic' ||
     request.action === 'appIcons' ||
     request.action === 'logHistory' ||
     request.action === 'connectionHistory' ||
     request.action === 'simulationApps' ||
+    request.action === 'ruleSandbox' ||
     request.action === 'exportLogs' ||
     (request.action === 'coreApi' &&
       ['logs', 'traffic', 'memory', 'connections'].includes(request.call.op))
@@ -198,7 +242,7 @@ export async function client<T = void>(request: Request): Promise<T> {
       proxyConflict(request)
     ) {
       if ((await askSystemProxy()) !== 'auto')
-        throw new Error(t('请先自行关闭其他代理，或在系统设置中关闭代理后再连接'))
+        throw new Error(t('请关闭其他代理程序或在系统设置中关闭系统代理，然后重试'))
       if (request.action === 'connection') return enqueue<T>({ ...request, adopt: true })
       if (request.action === 'preference') return enqueue<T>({ ...request, adopt: true })
       throw e

@@ -53,8 +53,9 @@ const chain = computed(() => props.item.chains?.slice().reverse() ?? [])
     <div class="trace">
       <span class="condition"><span v-if="item.rule" class="kind">{{ item.rule }}</span>{{ reason }}</span>
       <template v-for="(hop, i) in chain" :key="i">
-        <ArrowRight :size="14" aria-hidden="true" />
-        <span :class="{ exit: i === chain.length - 1 }">
+        <ArrowRight :size="14" aria-hidden="true" :style="{ animationDelay: Math.min(i * 120, 480) + 'ms' }" />
+        <span class="hop" :class="{ exit: i === chain.length - 1 }"
+          :style="{ animationDelay: Math.min(i * 120, 480) + 60 + 'ms' }">
           {{ hop === 'DIRECT' ? t('直连', 'Direct') : hop }}
         </span>
       </template>
@@ -89,4 +90,19 @@ header svg, .position, .exit { color: var(--brand); }
 .trace { margin-top: 8px; line-height: 1.6; color: var(--body); }
 .trace > span { min-width: 0; }
 .kind { margin-right: 8px; }
+/* 详情首次展开时按真实路径逐跳点亮。长链限制等待时间，轮询复用原有元素。 */
+@media (prefers-reduced-motion: no-preference) {
+  .trace svg { animation: trace-arrow .26s ease-out backwards; }
+  .hop { animation: trace-hop .25s ease-out backwards; }
+  .hop.exit { animation-name: trace-exit; animation-duration: .5s; }
+}
+@keyframes trace-arrow {
+  from { opacity: 0; transform: translateX(-5px); }
+  60% { color: var(--brand); transform: translateX(3px); }
+}
+@keyframes trace-hop { from { opacity: 0; transform: translateX(-4px); } }
+@keyframes trace-exit {
+  from { opacity: 0; transform: translateX(-4px); }
+  45% { opacity: 1; background: var(--tint); box-shadow: 0 0 0 4px var(--tint); border-radius: 4px; }
+}
 </style>

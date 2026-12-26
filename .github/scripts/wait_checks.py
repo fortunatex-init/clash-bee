@@ -40,14 +40,32 @@ def latest_checks_run(repo, sha):
     return runs[0] if runs else None
 
 
-def passed_platforms(jobs):
-    """按任务名收集已经成功的平台，失败或取消的平台留给补发。"""
+def mac_arm64_passed(release_jobs, sha):
+    """补发时跳过已发布平台的任务也会成功，必须校验本次同一提交实际通过了测试。"""
+    return any(
+        job["name"] == "Package · macos-arm64"
+        and job.get("head_sha") == sha
+        and job.get("conclusion") == "success"
+        and step["name"] == "Test macOS ARM64 before packaging"
+        and step.get("conclusion") == "success"
+        for job in release_jobs
+        for step in job.get("steps", [])
+    )
+
+
+def passed_platforms(jobs, release_jobs, sha):
+    """五端按独立检查放行。ARM64 Mac 必须在本轮打包任务内通过测试。"""
     by_name = {job["name"]: job for job in jobs}
     passed = []
     for platform in PLATFORMS:
-        job = by_name.get(check_job_name(platform["id"]))
+        platform_id = platform["id"]
+        if platform_id == "macos-arm64":
+            if mac_arm64_passed(release_jobs, sha):
+                passed.append(platform_id)
+            continue
+        job = by_name.get(check_job_name(platform_id))
         if job and job.get("conclusion") == "success":
-            passed.append(platform["id"])
+            passed.append(platform_id)
     return passed
 
 
@@ -73,7 +91,9 @@ def main():
         time.sleep(20)
 
     jobs = gh_api(f"repos/{repo}/actions/runs/{run['databaseId']}/jobs?filter=latest&per_page=100")["jobs"]
-    passed = passed_platforms(jobs)
+    release_id = os.environ["GITHUB_RUN_ID"]
+    release_jobs = gh_api(f"repos/{repo}/actions/runs/{release_id}/jobs?filter=latest&per_page=100")["jobs"]
+    passed = passed_platforms(jobs, release_jobs, sha)
     if not passed:
         raise SystemExit("No desktop checks passed for this commit")
     output = os.environ["GITHUB_OUTPUT"]

@@ -1,7 +1,7 @@
 //! 只解析界面需要的字段，磁盘上保留完整订阅原文，不向前端传递节点凭据。
 pub mod secret;
 use reqwest::{Url, blocking::Client};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -37,15 +37,44 @@ pub(crate) fn parse_address(address: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-/// 下载完整 YAML，不跟随配置中的远端资源，不把含链接的底层错误返回界面。
-pub fn download(address: &str) -> Result<(Vec<u8>, Value, String, Option<u32>), String> {
+/// 每份在线订阅独立选择下载方式。缺省值和旧索引、备份中的「跟随系统」均按直连处理。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateRoute {
+    #[default]
+    #[serde(alias = "system")]
+    Direct,
+    Bee,
+}
+
+/// 两种方式都忽略系统代理，只有选择 Bee 时才读取当前内核的回环端口。
+fn download_client(
+    route: UpdateRoute,
+    port: impl FnOnce() -> Result<u16, String>,
+) -> Result<Client, String> {
+    let builder = Client::builder()
+        .no_proxy()
+        .user_agent("clash.meta")
+        .timeout(Duration::from_secs(30));
+    let builder = match route {
+        UpdateRoute::Direct => builder,
+        UpdateRoute::Bee => {
+            let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{}", port()?))
+                .map_err(|_| "无法初始化订阅下载")?;
+            builder.proxy(proxy)
+        }
+    };
+    builder.build().map_err(|_| "无法初始化订阅下载".into())
+}
+
+/// 导入和刷新共用同一请求路径，只请求一次，代理失败时不会改用直连。
+pub fn download(
+    address: &str,
+    route: UpdateRoute,
+) -> Result<(Vec<u8>, Value, String, Option<u32>), String> {
     let url = parse_address(address)?;
     let hostname = url.host_str().unwrap_or_default().to_owned();
-    let client = Client::builder()
-        .user_agent("clash.meta")
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|_| "无法初始化订阅下载")?;
+    let client = download_client(route, crate::mihomo::proxy::subscription_port)?;
     let response = client.get(url).send().map_err(|e| {
         if e.is_timeout() {
             "订阅下载超时，请重试"
@@ -201,13 +230,17 @@ impl Group {
     }
 }
 
-/// 图标属于可选展示信息。忽略非字符串或空值，避免单个图标导致整份配置无法导入。
+/// 保留内嵌图标与表情，远程地址仅保留在原文，不交给界面加载。
 fn group_icon<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
     let value = serde_yaml_ng::Value::deserialize(input)?;
     Ok(value
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            s.get(..11)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:image/"))
+                || (!s.is_empty() && !s.contains("://") && !s.starts_with("//"))
+        })
         .map(str::to_owned))
 }
 
@@ -232,6 +265,12 @@ struct Tun {
     enable: Option<bool>,
     mtu: Option<u32>,
     stack: Option<String>,
+}
+
+/// 随包 Mihomo 会跳过 classical 集合里的 URL-REGEX。仅识别独立类型，不能误删条件中含该词的规则。
+pub(crate) fn unsupported_classical(raw: &str) -> bool {
+    raw.split_once(',')
+        .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("URL-REGEX"))
 }
 
 /// 展示与引用编辑共用原文切片。条件和正则内允许逗号，尾部参数可以任意顺序组合。
@@ -364,6 +403,68 @@ fn project(mut config: Profile, require_nodes: bool) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 使用回环假代理和目标服务，验证实际请求路径及代理不可用时绝不直连。
+    #[test]
+    fn download_routes_use_only_the_chosen_connection() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            time::Duration,
+        };
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sample", target.local_addr().unwrap());
+        let port = proxy.local_addr().unwrap().port();
+        assert!(download_client(UpdateRoute::Bee, || Err("offline".into())).is_err());
+        let via = download_client(UpdateRoute::Bee, || Ok(port)).unwrap();
+        // 仅在本次请求期间提供服务，避免失败的断言留下等待连接的线程。
+        let request = |client: Client, listener: &TcpListener| {
+            let req = client.get(&url).timeout(Duration::from_secs(3));
+            let handle = std::thread::spawn(move || req.send());
+            listener.set_nonblocking(true).unwrap();
+            let (mut socket, _) = loop {
+                match listener.accept() {
+                    Ok(pair) => break pair,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock && !handle.is_finished() =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => panic!("未收到预期连接: {e}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut first = String::new();
+            BufReader::new(&socket).read_line(&mut first).unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            assert!(handle.join().unwrap().unwrap().status().is_success());
+            first
+        };
+        assert!(request(via, &proxy).starts_with(&format!("GET {url} ")));
+        drop(proxy);
+        let unavailable = download_client(UpdateRoute::Bee, || Ok(port)).unwrap();
+        assert!(
+            unavailable
+                .get(&url)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .is_err()
+        );
+        target.set_nonblocking(true).unwrap();
+        assert_eq!(
+            target.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let direct = download_client(UpdateRoute::default(), || panic!("直连不读取内核")).unwrap();
+        assert!(request(direct, &target).starts_with("GET /sample "));
+    }
+
     /// 同一模板中的名称、类型和 TUN 字段对界面与内核可见，密钥不进入快照。
     #[test]
     fn anchors_are_resolved_without_exposing_credentials() {
@@ -406,7 +507,7 @@ proxy-groups:
         let groups = parsed["groups"].as_array().unwrap();
         assert_eq!(groups[0]["name"], "🚀 手选");
         assert_eq!(groups[0]["proxies"][0], groups[1]["name"]);
-        assert_eq!(groups[0]["icon"], "https://example.org/a.svg");
+        assert!(groups[0].get("icon").is_none());
         assert_eq!(groups[1]["icon"], "data:image/svg+xml,%3Csvg%2F%3E");
         assert!(groups[2..].iter().all(|group| group.get("icon").is_none()));
     }

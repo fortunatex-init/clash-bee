@@ -75,10 +75,11 @@ Once connected, open **Overview → Service checks**. Test one service or all 18
 
 ## Updates and tray behavior
 
-- In **Settings → Client updates**, choose stable or prerelease builds, check manually or turn off automatic checks. **Update now** downloads the update and verifies its signature. On installed Windows builds, Clash Bee exits and opens setup. Select **Replace** to update in the existing folder. To change folders, uninstall first. On macOS and Linux, the app installs the update and restarts automatically.
+- In **Settings → Preferences → Client updates**, choose stable or prerelease builds, check manually or turn off automatic checks. **Update now** downloads the update and verifies its signature. On installed Windows builds, Clash Bee exits and opens setup. Select **Replace** to update in the existing folder. To change folders, uninstall first. On macOS and Linux, the app installs the update and restarts automatically.
 - For portable Windows builds, select **Download ZIP**. Once the file is verified and saved, quit Clash Bee from the tray and extract the archive over the existing program folder. Keep the `data` folder.
 - Users on v0.0.1-rc.1 or v0.0.1-rc.2 need to install a newer build manually once.
-- Closing the window keeps the app running in the tray by default. Choose **Quit Clash Bee** from the tray menu to exit.
+- By default, Clash Bee tries to reconnect only if it was connected when you quit. In **Settings → Startup and tray**, you can turn off automatic reconnection, choose a fixed startup page or the last page you visited, and pick a built-in icon or local image for each core state.
+- Closing the window keeps the app running in the tray by default. Left-click the tray icon to show the main window. Right-click to open the quick panel (on Linux, select **Quick panel** from the menu). Choose **Quit Clash Bee** at the bottom of the panel to exit the app.
 
 ## License
 

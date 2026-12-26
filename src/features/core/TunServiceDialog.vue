@@ -20,7 +20,7 @@ const traffic = useTraffic()
 const remove = computed(() => promptAction.value === 'serviceUninstall')
 const title = computed(() => (remove.value ? t('卸载服务') : serviceLabel.value))
 const description = computed(() => {
-  if (remove.value) return t('卸载将断开正在使用的 TUN 连接。下次开启 TUN 时需要重新安装服务。')
+  if (remove.value) return t('如果正在使用 TUN，卸载服务会停止内核，中断所有经 Bee 转发的连接。下次开启 TUN 需重新安装服务。')
   if (!info.value?.installed)
     return t(
       '首次使用 TUN 需要安装 Windows 系统服务。请在系统弹窗中确认，之后可用普通权限启动 Clash Bee。',
@@ -76,7 +76,7 @@ async function confirm() {
     </header>
     <p id="tun-explain">{{ description }}</p>
     <p v-if="!info?.installed && !remove" class="hint">
-      {{ t('服务随 Windows 启动，只有开启 TUN 并连接时才会接管流量。') }}
+      {{ t('服务随 Windows 启动。只有内核运行且启用 TUN 时，虚拟网卡才会转发流量。') }}
     </p>
     <p v-if="failure" role="alert">{{ failure }}</p>
     <footer>

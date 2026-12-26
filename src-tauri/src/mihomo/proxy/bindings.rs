@@ -15,26 +15,45 @@ pub(super) struct Bindings {
     tunnels: Vec<Value>,
 }
 
-/// DNS 和隧道支持省略主机名。保留解析后的地址用于激活后的进程归属核对。
-fn listen_address(raw: &str) -> Result<SocketAddr> {
+/// DNS 和隧道支持省略主机名。诊断不触发外部解析，仍保留端口供定位。
+fn listen_address(raw: &str, resolve: bool) -> Result<(Option<IpAddr>, u16)> {
     let (host, port) = raw.rsplit_once(':').ok_or(BAD)?;
     let port: u16 = port.parse().map_err(|_| BAD)?;
-    Ok(SocketAddr::new(listen_host(host)?, port))
+    Ok((listen_host(host, resolve)?, port))
 }
 
-/// 显式 IP 不触发名称解析。命名地址与内核相同，优先使用 IPv4。
-fn listen_host(host: &str) -> Result<IpAddr> {
+/// 仅实际启动时解析命名地址，优先使用 IPv4。诊断时未知地址不能替换为回环地址。
+fn listen_host(host: &str, resolve: bool) -> Result<Option<IpAddr>> {
     let host = host.trim_matches(['[', ']']);
     match host {
-        "*" | "" => Ok(Ipv4Addr::UNSPECIFIED.into()),
-        "localhost" => Ok(Ipv4Addr::LOCALHOST.into()),
+        "*" | "" => Ok(Some(Ipv4Addr::UNSPECIFIED.into())),
+        "localhost" => Ok(Some(Ipv4Addr::LOCALHOST.into())),
+        _ if !resolve => Ok(host.parse().ok()),
         _ => (host, 0)
             .to_socket_addrs()
             .map_err(|_| BAD)?
             .min_by_key(SocketAddr::is_ipv6)
-            .map(|a| a.ip())
+            .map(|a| Some(a.ip()))
             .ok_or_else(|| BAD.into()),
     }
+}
+
+/// 只尝试本机绑定后立即释放，TCP 不调用 listen，UDP 不收发数据。
+/// 权限不足、网卡不存在等情况不能直接归因为端口冲突。
+fn available(addr: SocketAddr, stream: bool, datagram: bool) -> std::io::Result<()> {
+    use tokio::net::TcpSocket;
+    if stream {
+        let socket = if addr.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        socket.bind(addr)?;
+    }
+    if datagram {
+        UdpSocket::bind(addr)?;
+    }
+    Ok(())
 }
 
 /// 兼容隧道简写 tcp/udp 和完整的协议列表，监听器和顶层隧道按同一规则验证。
@@ -53,13 +72,16 @@ fn tunnel_protocols(network: &Value) -> (bool, bool) {
 }
 
 /// 提交配置后等待本次进程真正持有全部预期端点。端口被别的程序抢占时不能继续接管代理。
-pub(super) fn confirm_ports(expected: &Listeners, pid: u32) -> Result<()> {
+pub(super) fn confirm_ports(
+    expected: &Listeners,
+    read: impl Fn() -> std::io::Result<Listeners>,
+) -> Result<()> {
     if expected.tcp.is_empty() && expected.udp.is_empty() {
         return Ok(());
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
-        if let Ok(actual) = platform::sockets::listeners(pid)
+        if let Ok(actual) = read()
             && expected.tcp.iter().all(|addr| actual.owns(*addr, true))
             && expected.udp.iter().all(|addr| actual.owns(*addr, false))
         {
@@ -193,14 +215,8 @@ impl Bindings {
         let mut expected = Listeners::default();
         let mut tcp = Vec::new();
         let mut udp = Vec::new();
-        let mut reserve = |addr: SocketAddr, stream: bool, datagram: bool| -> Result<()> {
-            let n = addr.port();
-            if !stream && !datagram {
-                return Err(BAD.into());
-            }
-            if n == 0 {
-                return Ok(());
-            }
+        self.visit_ports(ports, dns_enabled, true, |_, ip, n, stream, datagram| {
+            let addr = SocketAddr::new(ip.ok_or(BAD)?, n);
             let busy = || format!("端口 {n} 已被占用，请在设置中更换端口");
             if stream {
                 tcp.push(TcpListener::bind(addr).map_err(|_| busy())?);
@@ -211,19 +227,94 @@ impl Bindings {
                 expected.udp.insert(addr);
             }
             Ok(())
+        })?;
+        Ok(expected)
+    }
+
+    /// 离线逐项检查冲突。运行中只核对实际内核进程的监听表，不能把本程序占用误判为冲突。
+    #[cfg(test)]
+    fn diagnose(&self, ports: &Value, dns_enabled: bool, running: bool, pid: Option<u32>) -> Value {
+        let actual = pid
+            .filter(|_| running)
+            .and_then(|id| platform::sockets::listeners(id).ok());
+        self.diagnose_snapshot(ports, dns_enabled, running, actual)
+    }
+
+    /// 仅使用本次实例或其监管进程提供的监听快照，不把未知归属视为正常。
+    pub(super) fn diagnose_snapshot(
+        &self,
+        ports: &Value,
+        dns_enabled: bool,
+        running: bool,
+        actual: Option<Listeners>,
+    ) -> Value {
+        let mut rows = Vec::new();
+        let mut seen = Listeners::default();
+        let checked = self.visit_ports(ports, dns_enabled, false, |kind, ip, port, tcp, udp| {
+            let state = match ip.map(|host| SocketAddr::new(host, port)) {
+                None => "unknown",
+                Some(addr) if running => match &actual {
+                    Some(s) if (!tcp || s.owns(addr, true)) && (!udp || s.owns(addr, false)) => {
+                        "ready"
+                    }
+                    Some(_) => "missing",
+                    None => "unknown",
+                },
+                Some(addr)
+                    if !addr.ip().is_loopback() && platform::allow_network_change().is_err() =>
+                {
+                    "unknown"
+                }
+                Some(addr) => {
+                    let duplicate_tcp = tcp && !seen.tcp.insert(addr);
+                    let duplicate_udp = udp && !seen.udp.insert(addr);
+                    if duplicate_tcp || duplicate_udp {
+                        "occupied"
+                    } else {
+                        match available(addr, tcp, udp) {
+                            Ok(()) => "ready",
+                            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => "occupied",
+                            Err(_) => "unknown",
+                        }
+                    }
+                }
+            };
+            rows.push(json!({"kind":kind,"port":port,"state":state}));
+            Ok(())
+        });
+        if checked.is_err() {
+            rows.push(json!({"kind":"listeners","port":0,"state":"unknown"}));
+        }
+        Value::Array(rows)
+    }
+
+    /// 启动预检和只读诊断使用相同的端口、协议与范围展开规则，禁用的端口不参与检查。
+    fn visit_ports(
+        &self,
+        ports: &Value,
+        dns_enabled: bool,
+        resolve: bool,
+        mut visit: impl FnMut(&str, Option<IpAddr>, u16, bool, bool) -> Result<()>,
+    ) -> Result<()> {
+        let mut reserve = |kind: &str, (ip, port): (Option<IpAddr>, u16), tcp: bool, udp: bool| {
+            if !tcp && !udp {
+                return Err(BAD.into());
+            }
+            if port == 0 {
+                return Ok(());
+            }
+            visit(kind, ip, port, tcp, udp)
         };
-        for port in port_values(ports) {
-            reserve(
-                SocketAddr::new(self.host()?, port as u16),
-                true,
-                ports["port"] != port,
-            )?;
+        for key in ["mixed-port", "port", "socks-port"] {
+            if let Some(port) = ports[key].as_u64() {
+                reserve(key, (Some(self.host()?), port as u16), true, key != "port")?;
+            }
         }
         if dns_enabled && let Some(addr) = &self.dns {
-            reserve(listen_address(addr)?, true, true)?;
+            reserve("dns", listen_address(addr, resolve)?, true, true)?;
         }
         for item in &self.listeners {
-            let host = listen_host(item["listen"].as_str().unwrap_or(""))?;
+            let host = listen_host(item["listen"].as_str().unwrap_or(""), resolve)?;
             let ty = item["type"].as_str().unwrap_or("");
             let (stream, datagram) = match ty {
                 "tuic" | "hysteria2" | "hysteria" => (false, true),
@@ -254,7 +345,7 @@ impl Bindings {
                     return Err(BAD.into());
                 }
                 for port in start..=end {
-                    reserve(SocketAddr::new(host, port), stream, datagram)?;
+                    reserve("listeners", (host, port), stream, datagram)?;
                 }
             }
         }
@@ -266,9 +357,14 @@ impl Bindings {
             } else {
                 (item["address"].as_str(), tunnel_protocols(&item["network"]))
             };
-            reserve(listen_address(address.ok_or(BAD)?)?, tcp, udp)?;
+            reserve(
+                "tunnels",
+                listen_address(address.ok_or(BAD)?, resolve)?,
+                tcp,
+                udp,
+            )?;
         }
-        Ok(expected)
+        Ok(())
     }
 
     /// 有额外入站或 DNS 监听时，要等旧实例退出后再一次性加载完整配置。
@@ -280,6 +376,82 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 混合端口必须由同一内核同时监听 TCP 和 UDP，不能只凭端口号或 TCP 判定正常。
+    #[cfg(windows)]
+    #[test]
+    fn mixed_port_requires_both_protocols_for_the_core_pid() {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap();
+        let udp = UdpSocket::bind(addr).unwrap();
+        let ports = json!({"mixed-port":addr.port()});
+        let bindings = Bindings::default();
+        let check = |pid| bindings.diagnose(&ports, false, true, pid);
+        let pid = Some(std::process::id());
+        assert_eq!(check(pid)[0]["state"], "ready");
+        assert_eq!(check(Some(u32::MAX))[0]["state"], "missing");
+        assert_eq!(check(None)[0]["state"], "unknown");
+        drop(udp);
+        assert_eq!(check(pid)[0]["state"], "missing");
+    }
+
+    /// 同一端口在未启动时是冲突，进程持有时是正常；服务未提供 PID 时不猜测状态。
+    #[test]
+    fn diagnosis_checks_ownership_instead_of_rebinding_live_ports() {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        let ports = json!({"port":port, "mixed-port":0});
+        let bindings = Bindings::default();
+        let pid = Some(std::process::id());
+        assert_eq!(
+            bindings.diagnose(&ports, false, false, None),
+            json!([{"kind":"port","port":port,"state":"occupied"}])
+        );
+        assert_eq!(
+            bindings.diagnose(&ports, false, true, pid)[0]["state"],
+            "ready"
+        );
+        assert_eq!(
+            bindings.diagnose(&ports, false, true, None)[0]["state"],
+            "unknown"
+        );
+        drop(tcp);
+        assert_eq!(
+            bindings.diagnose(&ports, false, true, pid)[0]["state"],
+            "missing"
+        );
+        assert_eq!(
+            bindings.diagnose(&ports, false, false, None)[0]["state"],
+            "ready"
+        );
+    }
+
+    /// 禁用 DNS 不诊断其监听端口，命名地址不作外部查询，隧道只返回本地端口。
+    #[test]
+    fn diagnosis_is_local_and_hides_addresses() {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = udp.local_addr().unwrap();
+        let bindings = Bindings::read(&json!({
+            "dns":{"listen":addr.to_string()},
+            "listeners":[{"type":"http","listen":"private.invalid","port":"6010-6011"}],
+            "tunnels":[format!("udp,{addr},127.0.0.1:8090")]
+        }))
+        .unwrap();
+        let rows = bindings.diagnose(&json!({}), false, false, None);
+        assert_eq!(
+            rows,
+            json!([
+                {"kind":"listeners","port":6010,"state":"unknown"},
+                {"kind":"listeners","port":6011,"state":"unknown"},
+                {"kind":"tunnels","port":addr.port(),"state":"occupied"}
+            ])
+        );
+        assert_eq!(
+            bindings.diagnose(&json!({}), true, false, None)[0],
+            json!({"kind":"dns","port":addr.port(),"state":"occupied"})
+        );
+    }
+
     #[test]
     fn cloud_exposure_only_after_validation() {
         let mut data = json!({"allow-lan":true,"bind-address":"0.0.0.0","ntp":{"write-to-system":true},"dns":{"listen":"0.0.0.0:53"},"listeners":[{"name":"web","type":"http","port":8000}],"tunnels":["tcp,127.0.0.1:8001,127.0.0.1:9001"]});
@@ -326,13 +498,13 @@ mod tests {
         let mut expected = Listeners::default();
         expected.tcp.insert(addr);
         let pid = std::process::id();
-        confirm_ports(&expected, pid).unwrap();
-        assert!(confirm_ports(&expected, u32::MAX).is_err());
+        confirm_ports(&expected, || platform::sockets::listeners(pid)).unwrap();
+        assert!(confirm_ports(&expected, || platform::sockets::listeners(u32::MAX)).is_err());
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         expected.udp.insert(udp.local_addr().unwrap());
-        confirm_ports(&expected, pid).unwrap();
+        confirm_ports(&expected, || platform::sockets::listeners(pid)).unwrap();
         drop(udp);
-        assert!(confirm_ports(&expected, pid).is_err());
+        assert!(confirm_ports(&expected, || platform::sockets::listeners(pid)).is_err());
     }
 
     #[test]

@@ -26,6 +26,17 @@
 .settings-group > .settings-heading {
   margin-bottom: 4px;
 }
+/* 双列共享标题和六行设置的高度，一侧说明换行时两边的分隔线仍然对齐。 */
+@container settings (min-width: 761px) {
+  .app-preferences {
+    row-gap: 0;
+  }
+  .app-preferences > .settings-group {
+    display: grid;
+    grid-row: span 7;
+    grid-template-rows: subgrid;
+  }
+}
 .settings-page .settings-heading,
 .settings-page .service-row h2,
 .settings-page .core-tools-entry > strong {
@@ -73,15 +84,14 @@
 .settings-page .pref-row.unavailable label {
   color: var(--quiet);
 }
-.settings-page .pref-row small:not(.warning),
-.settings-page .settings-heading small {
+.settings-page .pref-row small:not(.warning) {
   display: block;
   margin-top: 2px;
   color: var(--quiet);
   font-size: 12px;
 }
 .settings-page .pref-row > button:not([role='switch']),
-.settings-page .manage-row button,
+.settings-page .backup-actions > button,
 .settings-page .summary-actions > button,
 .settings-page .service-row button {
   height: 34px;
@@ -89,6 +99,38 @@
   padding-inline: 12px;
   font-size: 13px;
   font-weight: 520;
+}
+/* 语言与启动页的选择框共用尺寸，为英文页面名保留空间。 */
+.settings-page .pref-picker {
+  position: relative;
+  width: min(160px, 48%);
+  flex: none;
+}
+.settings-page .pref-picker svg {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--quiet);
+  pointer-events: none;
+}
+.settings-page .pref-picker select {
+  appearance: none;
+  width: 100%;
+  padding: 7px 32px 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--subtle);
+  font-size: 13px;
+  font-weight: 500;
+}
+.settings-page .pref-picker select:hover {
+  border-color: var(--brand);
+}
+.settings-page .pref-picker option {
+  background: var(--card);
+  color: var(--ink);
 }
 /* 双列时给继承、还原和编辑操作留出空间。 */
 .settings-page .settings-group .field-edit {

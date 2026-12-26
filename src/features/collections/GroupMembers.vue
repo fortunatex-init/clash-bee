@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ArrowDown, ArrowUp, Plus, X } from '@lucide/vue'
 import { t } from '@/lib/i18n'
+import { animateSwap } from '@/lib/rowMotion'
 
 const props = defineProps<{
   members: string[]
@@ -18,6 +19,7 @@ const prompt = computed(() =>
 const listId = props.provider ? 'ce-provider-options' : 'ce-member-options'
 const query = ref('')
 const selected = ref('')
+const picked = ref<HTMLElement>()
 const matches = computed(() => {
   const keyword = selected.value.trim().toLowerCase()
   return props.members
@@ -39,11 +41,18 @@ function add() {
 }
 
 /** 使用完整成员表中的位置，避免筛选后移除同名的另一个成员。 */
-function change(index: number, direction: -1 | 0 | 1) {
+async function change(index: number, direction: -1 | 0 | 1) {
   const next = [...props.members]
   const [name] = next.splice(index, 1)
   if (direction) next.splice(index + direction, 0, name)
   emit('update', next)
+  if (!direction) return
+  await nextTick()
+  // 按完整列表的序号关联筛选后的行，同名成员也能定位到正确的落点。
+  const rows = picked.value?.querySelectorAll<HTMLElement>('.ce-row')
+  const at = (position: number) => rows?.[matches.value.findIndex(item => item.index === position)]
+  const moved = at(index + direction)
+  if (moved) animateSwap(moved, at(index), '.ce-cut')
 }
 </script>
 
@@ -59,7 +68,7 @@ function change(index: number, direction: -1 | 0 | 1) {
         :placeholder="t('查找已选成员', 'Find selected members')"
       />
     </div>
-    <div v-if="members.length" class="ce-picked">
+    <div v-if="members.length" ref="picked" class="ce-picked">
       <div v-for="{ name, index } in matches" :key="index" class="ce-row">
         <small>{{ index + 1 }}</small>
         <span class="ce-grow ce-cut" :title="name">{{ name }}</span>

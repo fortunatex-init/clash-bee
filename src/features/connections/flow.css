@@ -18,6 +18,43 @@
   --flow-gold: #ffc469;
   --flow-cyan: #6ee8f5;
 }
+.replay .diagram {
+  padding-top: 37px;
+  /* 保留三行出口的空间，其余标签在各自列内滚动，避免播放器遮住最后一行。 */
+  min-height: 168px;
+}
+.replay .flow-node {
+  height: 37px;
+  min-height: 0;
+  padding-inline: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  gap: 6px;
+}
+.replay .flow-node.exit {
+  min-height: 37px;
+  height: 37px;
+  color: var(--tone);
+  border-color: color-mix(in srgb, var(--tone) 35%, var(--line));
+  background: color-mix(in srgb, var(--tone) 7%, var(--card));
+}
+.replay .flow-node.app::before {
+  display: none;
+}
+.replay .symbol {
+  width: 22px;
+  height: 22px;
+  background: transparent;
+}
+.node-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.exit .node-count {
+  color: inherit;
+}
 .flow-scroll {
   overflow: auto;
   scrollbar-width: thin;

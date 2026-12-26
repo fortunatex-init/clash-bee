@@ -23,6 +23,9 @@ struct Index {
 
 /// 内核只可见自己的工作目录。租约与索引留在父目录，进程结束后才释放租约。
 pub(super) struct Home {
+    /// 同订阅预检和接管之间保留一次性授权，预检进程不消耗它。
+    #[cfg(target_os = "linux")]
+    pub(super) authorized: Option<super::Probe>,
     dir: TempDir,
     slot: Option<Slot>,
 }
@@ -140,6 +143,69 @@ fn current(root: &Path) -> Result<Index> {
     }
 }
 
+/// 离线模拟固定读取一次已发布的缓存索引，不访问校验目录或触发下载。
+pub(crate) struct RuleCache {
+    root: PathBuf,
+    published: Index,
+    /// 使用和内核缓存迁移相同的 URL、请求头摘要，订阅更新后不误用旧文件。
+    expected: BTreeMap<String, [u8; 32]>,
+}
+
+impl RuleCache {
+    /// 仅定位此订阅已经成功启用的那一代，离线首次导入时允许没有缓存。
+    pub(crate) fn open(local: &Path, id: Uuid, data: &Value) -> Option<Self> {
+        let root = location(local, id, false).ok()?;
+        let published = current(&root).ok()?;
+        if !owned(&published.generation) {
+            return None;
+        }
+        Some(Self {
+            root,
+            published,
+            expected: sources(data).0,
+        })
+    }
+
+    /// 逐层拒绝链接和目录穿越，文件缺失或内容无法读取时不能当作空集合。
+    pub(crate) fn read(&self, provider: &Value) -> Option<String> {
+        let path = Path::new(provider["path"].as_str()?);
+        let mut file = self.root.join(&self.published.generation);
+        let mut parts = Vec::new();
+        for component in path.components() {
+            let part = match component {
+                Component::Normal(part) => part.to_str()?,
+                Component::CurDir => continue,
+                _ => return None,
+            };
+            if part.contains([':', '\\']) || crate::platform::device_name(part) {
+                return None;
+            }
+            parts.push(part);
+        }
+        let key = parts.join("/").to_lowercase();
+        let valid = match provider["type"].as_str() {
+            Some("http") | None => self.published.sources.get(&key)? == self.expected.get(&key)?,
+            Some("file") => !self.published.sources.contains_key(&key),
+            _ => false,
+        };
+        if !valid {
+            return None;
+        }
+        for part in parts {
+            let meta = fs::symlink_metadata(&file).ok()?;
+            if linked(&meta) || !meta.is_dir() {
+                return None;
+            }
+            file.push(part);
+        }
+        let meta = fs::symlink_metadata(&file).ok()?;
+        if linked(&meta) || !meta.is_file() {
+            return None;
+        }
+        fs::read_to_string(file).ok()
+    }
+}
+
 /// 复制普通数据文件并保留修改时间，避免每次启动都重置提供者和 GEO 的更新周期。
 fn transfer(src: &Path, dst: &Path, meta: &Metadata) -> Result<()> {
     if linked(meta) || !meta.is_file() {
@@ -223,6 +289,8 @@ impl Home {
     /// 离线测速运行在一次性目录内，不加载订阅提供者、GEO 和历史数据库。
     pub(super) fn probe() -> Result<Self> {
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            authorized: None,
             dir: tempfile::tempdir().map_err(|_| "无法创建内核临时目录")?,
             slot: None,
         })
@@ -287,6 +355,8 @@ impl Home {
             }
         }
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            authorized: None,
             dir,
             slot: Some(slot),
         })
@@ -325,6 +395,14 @@ impl Home {
         }
         Ok(())
     }
+}
+
+/// 仅供离线模拟测试构造真实缓存索引，不需要启动内核。
+#[cfg(test)]
+pub(crate) fn test_rule_cache(local: &Path, id: Uuid, data: &Value) -> PathBuf {
+    let mut home = Home::prepare(local, id, data).unwrap();
+    home.publish().unwrap();
+    home.path().to_owned()
 }
 
 /// 删除范围限定为当前 UUID 下程序生成的工作目录，跳过链接和未知内容。

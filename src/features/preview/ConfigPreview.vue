@@ -61,7 +61,7 @@ let sequence = 0
 const tabs = computed(
   () =>
     [
-      { id: 'cloud', label: t('云端原文', 'Source'), icon: Cloud },
+      { id: 'cloud', label: t('订阅原文', 'Source'), icon: Cloud },
       { id: 'local', label: t('本地增强', 'Overrides'), icon: SlidersHorizontal },
       { id: 'merged', label: t('合并结果', 'Merged'), icon: FileCheck2 },
       { id: 'changes', label: t('差异对比', 'Changes'), icon: GitCompare },
@@ -91,8 +91,8 @@ const context = computed(() => {
     return t('仅显示本地保存的设置和集合修改', 'Only saved setting and collection overrides are shown.')
   if (tab.value === 'changes')
     return t(
-      '− 云端原值　+ 合并后新值　·　忽略格式和注释',
-      '− Source   + Merged   ·   Formatting and comments ignored',
+      '− 原始值　+ 合并后新值　·　忽略格式和注释',
+      '− Original   + Merged   ·   Formatting and comments ignored',
     )
   return t(
     '订阅叠加本地增强后的配置，不含运行时控制器和选点',
@@ -280,7 +280,7 @@ onBeforeUnmount(clear)
 
       <footer>
         <div v-if="report && !loading" class="pv-check" :class="{ error: failed }" role="status">
-          <CircleAlert v-if="failed" :size="16" /><CircleCheck v-else :size="16" />
+          <CircleAlert v-if="failed" :size="16" /><CircleCheck v-else :size="16" class="passed" />
           <span>{{ diagnostic }}</span>
         </div>
         <div class="pv-status">
@@ -439,6 +439,17 @@ onBeforeUnmount(clear)
 .pv-dialog .error {
   color: var(--pv-red);
 }
+/* 结果条由本次校验报告创建，失败时只淡入原因，不绘制勾选。 */
+@media (prefers-reduced-motion: no-preference) {
+  .pv-check { animation: report-in .22s ease-out; }
+  .pv-check:not(.error) { animation-name: passed-in; }
+  .passed :deep(circle) { stroke-dasharray: 64; animation: check-ring .3s ease-out backwards; }
+  .passed :deep(path) { stroke-dasharray: 16; animation: check-mark .2s .19s ease-out backwards; }
+}
+@keyframes report-in { from { opacity: 0; } }
+@keyframes passed-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes check-ring { from { stroke-dashoffset: 64; } }
+@keyframes check-mark { from { stroke-dashoffset: 16; } }
 .pv-status {
   color: var(--quiet);
 }

@@ -82,7 +82,7 @@ const syncError = computed(() =>
 const status = computed(() => {
   if (error.value || syncError.value) return t('刷新失败', 'Refresh failed')
   if (traffic.coreState === 'failed') return t('内核异常', 'Core error')
-  if (traffic.coreState !== 'running') return t('内核未运行', 'Offline')
+  if (traffic.coreState !== 'running') return t('内核未运行', 'Core not running')
   if (!instance.value) return t('同步中', 'Syncing')
   if (paused.value) return t('已暂停', 'Paused')
   return frame.value ? t('实时更新', 'Live') : t('读取中', 'Loading')
@@ -131,11 +131,11 @@ function reset() {
       </button>
     </div>
     <div class="segments view-switch" role="group" :aria-label="t('连接视图', 'Connection view')">
-      <button type="button" :aria-pressed="!flow" :aria-label="t('列表', 'List')" @click="flow = false">
-        <List :size="16" /><span>{{ t('列表', 'List') }}</span>
-      </button>
       <button type="button" :aria-pressed="flow" :aria-label="t('流向', 'Flow')" @click="flow = true">
         <GitFork :size="16" style="transform: rotate(90deg)" /><span>{{ t('流向', 'Flow') }}</span>
+      </button>
+      <button type="button" :aria-pressed="!flow" :aria-label="t('列表', 'List')" @click="flow = false">
+        <List :size="16" /><span>{{ t('列表', 'List') }}</span>
       </button>
     </div>
   </Teleport>
@@ -202,12 +202,12 @@ function reset() {
       </div>
       <div v-else-if="!traffic.on" class="vacant">
         <Power :size="26" />
-        <h2>{{ t('代理尚未启动', 'Proxy is off') }}</h2>
+        <h2>{{ t('内核尚未启动', 'Core not running') }}</h2>
         <p>
           {{
             t(
-              '开启 Clash Bee 代理后，可在这里查看和管理活动连接。',
-              'Start the Clash Bee proxy to view and manage active connections.',
+              '在运行概览中启动内核后，可在这里查看和管理活动连接。',
+              'Start the core in Overview to view and manage active connections here.',
             )
           }}
         </p>

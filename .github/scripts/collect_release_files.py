@@ -1,23 +1,12 @@
 """汇总本次可发布的附件。已发出的安装包保持原文件，只补缺失平台。"""
 
-import json
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_assets import META_FILES, missing_platforms, platform_files, present_platforms, version_of
-
-
-def release_asset_names(tag):
-    """没有 Release 时按首次发布处理。"""
-    try:
-        data = json.loads(subprocess.check_output(["gh", "release", "view", tag, "--json", "assets"]))
-    except subprocess.CalledProcessError:
-        return []
-    return [asset["name"] for asset in data.get("assets", [])]
+from release_assets import installer_names, missing_platforms, platform_files, present_platforms, version_of
 
 
 def copy_files(source, destination, names):
@@ -40,17 +29,16 @@ def main():
         shutil.rmtree(out)
     out.mkdir()
 
-    existing = release_asset_names(tag)
-    if published.exists() and existing:
-        # 已发布安装包不替换，避免补发时改掉用户已经下载的文件。
-        copy_files(published, out, [name for name in existing if name not in META_FILES])
+    # 上一步已下载原附件。这里直接按当前版本的文件名收集，不再依赖第二次 GitHub 鉴权。
+    copy_files(published, out, installer_names(version))
 
     for platform_id in passed:
         names = platform_files(version, platform_id)
         if all((out / name).is_file() for name in names):
             continue
         if artifacts.exists() and all((artifacts / name).is_file() for name in names):
-            copy_files(artifacts, out, names)
+            # 即使上次只上传了半套，也不能用本次构建替换已经发布的文件。
+            copy_files(artifacts, out, [name for name in names if not (out / name).exists()])
 
     ready = present_platforms(version, [path.name for path in out.iterdir() if path.is_file()])
     if not ready:

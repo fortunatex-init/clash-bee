@@ -30,12 +30,18 @@ export interface Runtime {
 /** 转发实例的运行状态。侧栏、概览、连接、日志和内核信息共用这一份快照。 */
 export type CoreState = 'idle' | 'running' | 'failed'
 interface Live {
+  /** 当前转发实例只有 TUN 入口，关闭它会同时停止内核。 */
+  tunOnly?: boolean
+  /** 当前转发实例是否有可供订阅下载的本机 HTTP 或混合端口。 */
+  subscriptionProxyReady?: boolean
   coreState?: CoreState
   runtime?: Runtime
   /** 当前实例的活动连接数。采样尚未成功时不把未知显示为零。 */
   connectionCount?: number | null
   /** 本次会话是否仍持有系统代理，与下次启动偏好分开。 */
   systemProxy?: boolean
+  /** 仅当本次接管的系统代理被外部改动时返回，不从开关偏好推断。 */
+  systemProxyChanged?: boolean
   syncError?: string
   ports: Record<string, number> | null
   error: string | null
@@ -63,7 +69,9 @@ export function bytes(n: number) {
 export const useTraffic = defineStore('traffic', () => {
   const { notify } = useNotice()
   const live = ref<Live>()
-  const pending = ref(false)
+  /** 记录本次请求的目标，避免轮询提前收到新状态时把启动和停止提示反过来。 */
+  const connectionTarget = ref<boolean>()
+  const pending = computed(() => connectionTarget.value !== undefined)
   // 速率每次采样都会变化，只有运行配置或选点改变时才更新策略组列表。
   const runtime = ref<Runtime>()
   let signature = ''
@@ -86,17 +94,30 @@ export const useTraffic = defineStore('traffic', () => {
     if (snapshot?.error) return 'failed'
     return 'idle'
   })
-  const ports = computed(() =>
-    Object.entries(live.value?.ports ?? {})
-      .filter(([, n]) => n > 0)
-      .map(
-        ([k, n]) =>
-          (k === 'mixed-port' ? t('混合', 'Mixed') : k === 'port' ? 'HTTP' : 'SOCKS') +
-          ' 127.0.0.1:' +
-          n,
-      )
-      .join(' · '),
+  /** 首页和托盘按同一快照描述转发内核，不推断网络连通性。 */
+  const coreLabel = computed(() => {
+    if (coreState.value === 'failed') return t('内核异常', 'Core error')
+    return coreState.value === 'running'
+      ? t('内核运行中', 'Core running')
+      : t('内核已停止', 'Core stopped')
+  })
+  /** 仅在当前实例以 TUN 为唯一入口时提示停机影响。 */
+  const tunWarning = computed(() =>
+    live.value?.tunOnly
+      ? t('TUN 是唯一流量入口，关闭它会同时停止内核。', 'TUN is the only traffic entry point. Turning it off also stops the core.')
+      : '',
   )
+  /** 首页按固定顺序展示已监听的入口。快照失效时不允许复制上一次的地址。 */
+  const ports = computed(() => {
+    const listeners = live.value?.ports
+    if (!listeners || failure.value) return []
+    return ['mixed-port', 'port', 'socks-port'].flatMap(key => {
+      const port = listeners[key]
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) return []
+      const label = key === 'mixed-port' ? t('混合', 'Mixed') : key === 'port' ? 'HTTP' : 'SOCKS'
+      return [{ key, label, address: '127.0.0.1:' + port }]
+    })
+  })
   /** 读取真实进程状态。切换时间范围和连接时丢弃此前的异步结果。 */
   async function poll(force = false) {
     if (!force && polling) return
@@ -131,19 +152,22 @@ export const useTraffic = defineStore('traffic', () => {
   /** 启动恢复明确请求开启，避免轮询时序导致反向切换。成功与否均回读真实状态。 */
   async function setConnection(enabled: boolean) {
     if (pending.value) return
-    pending.value = true
+    connectionTarget.value = enabled
     try {
       await client({ action: 'connection', enabled })
     } catch (e) {
       if (e instanceof Error) notify(e.message)
     } finally {
       await poll(true)
-      pending.value = false
+      connectionTarget.value = undefined
     }
   }
   /** 概览和快捷键以最近一次确认的真实状态决定切换方向。 */
   function toggle() {
     return setConnection(!on.value)
   }
-  return { live, runtime, ports, on, coreState, pending, poll, show, toggle, setConnection, failure }
+  return {
+    live, runtime, ports, on, coreState, coreLabel, tunWarning, pending, connectionTarget,
+    poll, show, toggle, setConnection, failure,
+  }
 })

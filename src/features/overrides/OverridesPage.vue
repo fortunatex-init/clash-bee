@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watchPostEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CloudCheck, LoaderCircle, Network, RotateCcw } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -11,7 +11,6 @@ import CoreTools from '@/features/core/tools/CoreTools.vue'
 import ServiceSettings from '@/features/core/ServiceSettings.vue'
 import LanguageSettings from './LanguageSettings.vue'
 import DesktopSettings from '@/features/desktop/DesktopSettings.vue'
-import MaintenanceSettings from '@/features/maintenance/MaintenanceSettings.vue'
 import ConfigPreview from '@/features/preview/ConfigPreview.vue'
 import DelaySettings from './DelaySettings.vue'
 import SettingRow from './SettingRow.vue'
@@ -21,6 +20,7 @@ import { useSettingForm } from './useSettingForm'
 const route = useRoute()
 const router = useRouter()
 const fieldList = ref<HTMLElement>()
+const page = ref<HTMLElement>()
 const store = useSubscriptionStore()
 const traffic = useTraffic()
 const basic = computed(ordinarySettings)
@@ -37,6 +37,19 @@ const group = computed(() => {
 })
 const advanced = computed(() => !!group.value)
 const { view, error, pending, blocked, source, commit, reload, setSystem } = useSettingForm(advanced)
+/** 从网络诊断进入时定位现有行，等待异步加载的高级设置就绪，不触发开关。 */
+watchPostEffect(() => {
+  const focus = route.query.focus
+  if (!page.value || typeof focus !== 'string') return
+  if (advanced.value && focus !== 'service' && !fieldList.value) return
+  const row = focus === 'system' ? page.value.querySelector('#settings-system-proxy')?.closest('.pref-row')
+    : focus === 'service' ? page.value.querySelector('.admin-tools')
+    : [...page.value.querySelectorAll<HTMLElement>('[data-setting]')].find(el => el.dataset.setting === focus)
+  if (!row) return
+  row.scrollIntoView({ block: 'center', inline: 'nearest' })
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    row.animate([{ background: 'var(--tint)' }, { background: 'transparent' }], 1800)
+})
 /** TUN 协议栈由基础设置仓库管理，DNS 模式来自高级设置合并后的有效值。 */
 const modes = computed<SettingModes>(() => ({
   fakeIp: String(view.value?.effective['dns.enhanced-mode']).toLowerCase() === 'fake-ip',
@@ -77,7 +90,7 @@ async function editIpv4() {
 const system = computed(() => (traffic.on ? traffic.live?.systemProxy : store.config.get('systemProxy')))
 const systemHint = computed(() => {
   if (pending.value === 'systemProxy') return t('正在切换…', 'Switching…')
-  if (!traffic.on) return t('启动后生效', 'Applies on start')
+  if (!traffic.on) return t('内核启动后生效', 'On core start')
   if (system.value == null) return t('状态未知', 'Unknown')
   if (!system.value && store.config.get('systemProxy')) return t('未接管', 'Not in use')
   return system.value ? t('已接管', 'Active') : t('已关闭', 'Off')
@@ -86,7 +99,9 @@ const systemHint = computed(() => {
 /** 每一行只接收自己的值和单项保存操作，不向编辑器传递整份配置。 */
 function bind(field: Setting) {
   return {
-    field,
+    field: field.path === 'tun.enable' && traffic.tunWarning
+      ? { ...field, warning: traffic.tunWarning }
+      : field,
     ...source(field),
     routeProviders: ['tun.route-address-set', 'tun.route-exclude-address-set'].includes(field.path)
       ? view.value?.routeProviders
@@ -100,7 +115,7 @@ function bind(field: Setting) {
 </script>
 
 <template>
-  <div class="settings-page">
+  <div ref="page" class="settings-page">
     <div class="settings-switch" role="group" :aria-label="t('应用设置')">
       <button
         :disabled="!!pending"
@@ -117,7 +132,7 @@ function bind(field: Setting) {
         {{ t('高级设置') }}
       </button>
     </div>
-    <div v-if="!advanced" class="settings-grid">
+    <div v-if="!advanced" class="settings-grid app-preferences">
       <DesktopSettings>
         <LanguageSettings />
         <div class="pref-row">
@@ -133,8 +148,18 @@ function bind(field: Setting) {
             @update:model-value="setSystem($event)"
           />
         </div>
+        <div class="pref-row">
+          <div>
+            <label for="disconnect-on-switch">{{ t('切换节点时断开旧连接', 'Disconnect on proxy switch') }}</label>
+            <small>{{ t('手动切换成功后断开全部旧连接，下载和通话可能中断。', 'After a manual switch, close all previous connections. Downloads and calls may stop.') }}</small>
+          </div>
+          <Switch
+            id="disconnect-on-switch"
+            :model-value="store.config.get('disconnectOnSwitch')"
+            @update:model-value="store.config.set('disconnectOnSwitch', $event)"
+          />
+        </div>
       </DesktopSettings>
-      <MaintenanceSettings />
     </div>
     <div v-else class="admin-tools">
       <ServiceSettings />
@@ -217,7 +242,13 @@ function bind(field: Setting) {
                   <span>{{ t('在 DNS 中修改', 'Edit in DNS') }}</span>
                 </button>
               </div>
-              <SettingRow v-show="!field.visible || field.visible(modes)" v-bind="bind(field)" />
+              <!-- 保留原来的显隐条件和行内草稿，仅为 DNS 条件项提供可折叠的容器。 -->
+              <Transition v-if="group.key === 'dns' && field.visible" name="bee-fold">
+                <div v-show="field.visible(modes)" class="dns-option" :inert="!field.visible(modes)">
+                  <div><SettingRow v-bind="bind(field)" /></div>
+                </div>
+              </Transition>
+              <SettingRow v-else v-show="!field.visible || field.visible(modes)" v-bind="bind(field)" />
             </template>
           </div>
         </div>
@@ -429,6 +460,8 @@ function bind(field: Setting) {
 .field-set + .field-set {
   margin-top: 14px;
 }
+.dns-option { --fold-time: .24s; }
+.dns-option .setting-row { border-top: 1px solid var(--divider); }
 .field-set h3 {
   font-size: 14px;
   font-weight: 630;

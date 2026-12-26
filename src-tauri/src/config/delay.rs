@@ -35,6 +35,17 @@ fn checked_url(raw: &str, testing: bool) -> Result<String> {
 }
 
 impl Options {
+    /// 预览缓存和实际测速共用本地覆盖项，旧订阅缺少设置时继续跟随云端。
+    pub(super) fn read(selection: &Value) -> Result<Self> {
+        selection
+            .get("delay")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(|_| "无法读取本地设置".into())
+    }
+
     /// 所有字段恢复后整个 delay 段从本地增强中消失。
     pub(super) fn is_empty(&self) -> bool {
         self == &Self::default()

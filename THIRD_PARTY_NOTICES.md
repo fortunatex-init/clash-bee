@@ -49,6 +49,7 @@ Clash Bee 将 Mihomo 作为独立进程运行。[构建脚本](src-tauri/build.r
 | --- | --- |
 | MIT 或 Apache-2.0 | [tauri](https://crates.io/crates/tauri/2.13.1)、tauri-build、tauri-plugin-autostart、tauri-plugin-global-shortcut、tauri-plugin-single-instance、tauri-plugin-updater |
 | MIT 或 Apache-2.0 | base64、chrono、core-foundation、dirs、flate2、libc、percent-encoding、png、regex、reqwest、semver、serde、serde_json、sha2、tempfile、toml、uuid、windows、windows-sys、zeroize |
+| MIT 或 Apache-2.0 | [keyring 3.6.3](https://crates.io/crates/keyring/3.6.3)（macOS、Linux 系统密钥存储，含 Linux 的 dbus-secret-service [许可声明](public/licenses/keyring.txt)） |
 | MIT | gtk、objc2、objc2-foundation、plist、rfd、[rusqlite](https://crates.io/crates/rusqlite/0.37.0)、serde_yaml_ng、tokio、zip |
 | Zlib 或 Apache-2.0 或 MIT | objc2-app-kit |
 | Apache-2.0 及 ISC | [ring 0.17.14](https://docs.rs/crate/ring/0.17.14/source/) 的许可文件包括 `LICENSE`、`LICENSE-BoringSSL`、`LICENSE-other-bits` |

@@ -1,6 +1,7 @@
 import { t } from '@/lib/i18n'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import type { PageName } from '@/app/router'
 import { createGlobalConfig } from '@/services/globalConfig'
 import { useTraffic } from '@/features/traffic/store'
 import { globalSelectionKey } from '@/features/nodes/regions'
@@ -13,13 +14,15 @@ import {
   type ImportRequest,
   type SelectionChange,
 } from '@/services/client'
-import type { FieldId, SettingValue, Subscription, NodeSort, DelaySettings } from '@/types/subscription'
+import type { FieldId, SettingValue, Subscription, NodeSort, NodeNote, DelaySettings } from '@/types/subscription'
 
 /** 订阅来自本机文件。转发开启时由 Rust 联动应用变更，测速过程与转发隔离。 */
 export const useSubscriptionStore = defineStore('subscription', () => {
   const { notify } = useNotice()
   const traffic = useTraffic()
   const profiles = ref<Subscription[]>([])
+  /** 与可用列表分开，避免异常订阅触发启动恢复、测速和自动刷新。 */
+  const unavailableProfiles = ref<Snapshot['unavailableProfiles']>([])
   const activeId = ref<string | null>(null)
   const ready = ref(false)
   const failure = ref('')
@@ -38,6 +41,12 @@ export const useSubscriptionStore = defineStore('subscription', () => {
   const profile = computed(() => profiles.value.find((item) => item.id === activeId.value))
   const choices = computed<Record<string, string>>(() => profile.value?.selection?.choices ?? {})
   const sorts = computed<Record<string, NodeSort>>(() => profile.value?.selection?.sorts ?? {})
+  const favorites = computed(() => new Set(profile.value?.selection?.favorites ?? []))
+  /** 仅实际节点使用别名，避免把同名策略组或对象原型属性误当成备注。 */
+  function nodeNote(name: string) {
+    const notes = profile.value?.selection?.nodeNotes
+    return notes && Object.hasOwn(notes, name) && catalog.nodeMap.value.has(name) ? notes[name] : undefined
+  }
   // 仅本订阅显式覆盖的测速配置。策略组的 url 与用户设置分开处理。
   const delaySettings = computed<Partial<DelaySettings>>(() => profile.value?.selection?.delay ?? {})
   const local = computed(() => profile.value?.selection?.local ?? {})
@@ -81,6 +90,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
       if (pending) item.selection = pending.latest
     }
     profiles.value = snapshot.profiles
+    unavailableProfiles.value = snapshot.unavailableProfiles
     activeId.value = snapshot.settings.activeProfile
   }
 
@@ -94,14 +104,15 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     if (activeId.value === item.id) await sync()
   }
 
-  /** 首次启动按上次退出状态恢复当前订阅，等待授权和连接完成再放行自动更新。 */
-  async function load() {
+  /** 首次启动先定位页面，再按上次退出状态恢复连接，等待授权和连接完成再放行自动更新。 */
+  async function load(openPage?: (page: PageName) => Promise<void>) {
     failure.value = ''
     ready.value = false
     try {
       const snapshot = await client<Snapshot>({ action: 'load' })
       loadSettings(snapshot.settings)
       apply(snapshot)
+      if (snapshot.openPage) await openPage?.(snapshot.openPage)
       if (snapshot.restoreConnection && profile.value) await traffic.setConnection(true)
       return snapshot.checkUpdates === true
     } catch (e) {
@@ -111,21 +122,25 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     }
   }
 
-  /** 链接只用于此次提交，不进入 Pinia 持久状态。失败时由表单显示错误。 */
+  /** 先展示已保存的订阅。缺少入口时保持原连接，由导入窗口说明如何启用。 */
   async function importSubscription(request: ImportRequest) {
     busy.value = true
     try {
-      apply(await client<Snapshot>(request))
+      const snapshot = await client<Snapshot>(request)
+      apply(snapshot)
+      if (snapshot.importNeedsInbound) return 'needsInbound'
       await sync()
       notify(t('订阅已导入并启用'))
+      return 'activated'
     } finally {
       busy.value = false
     }
   }
 
-  /** 只提交本次改过的名称、地址或周期。链接不进入快照，也不切换订阅或重载内核。 */
+  /** 只提交本次改过的名称、地址、网络或周期，不切换订阅或重载内核。 */
   async function updateProfile(change: {
     id: string
+    route?: Subscription['route']
     name?: string
     original?: string
     address?: string
@@ -138,6 +153,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
       const target = profiles.value.find((item) => item.id === change.id)
       if (target) {
         if (change.name !== undefined) target.name = change.name
+        if (change.route !== undefined) target.route = change.route
         if (change.minutes !== undefined) target.customMinutes = change.minutes
       }
       notify(t('订阅设置已保存'))
@@ -223,9 +239,15 @@ export const useSubscriptionStore = defineStore('subscription', () => {
       choices: { ...choices.value },
       local: { ...local.value },
       sorts: { ...sorts.value },
+      favorites: [...favorites.value],
+      nodeNotes: target.selection?.nodeNotes,
+      homeGroups: target.selection?.homeGroups,
       delay: { ...delaySettings.value },
     }
     switch (change.kind) {
+      case 'homeGroups':
+        selection.homeGroups = change.names
+        break
       case 'field':
         selection.local[change.key] = change.value
         break
@@ -235,6 +257,14 @@ export const useSubscriptionStore = defineStore('subscription', () => {
         break
       case 'node':
         selection.choices[change.group] = change.name
+        break
+      case 'nodeNote':
+        selection.nodeNotes = { ...selection.nodeNotes, [change.name]: change.value }
+        if (!change.value.alias && !change.value.note) delete selection.nodeNotes[change.name]
+        break
+      case 'favorite':
+        if (change.value) selection.favorites.push(change.name)
+        else selection.favorites = selection.favorites.filter((name) => name !== change.name)
         break
       case 'delay':
         if (change.value === undefined) delete selection.delay[change.key]
@@ -259,8 +289,9 @@ export const useSubscriptionStore = defineStore('subscription', () => {
         const current = profiles.value.find((item) => item.id === target.id)
         if (current) current.selection = pending.saved
         pendingSelections.delete(target.id)
-        if (change.kind !== 'sort' && change.kind !== 'delay') await sync()
       }
+      // 选点后立刻点星标，仍需确认内核已切换，不能被随后的展示偏好吞掉刷新。
+      if (change.kind === 'node' || change.kind === 'field' || change.kind === 'follow') await sync()
       return true
     } catch (e) {
       const current = profiles.value.find((item) => item.id === target.id)
@@ -277,6 +308,23 @@ export const useSubscriptionStore = defineStore('subscription', () => {
   /** 排序只影响本组的展示。切回订阅顺序时删除对应偏好。 */
   function setSort(group: string, order: NodeSort) {
     return saveSelection({ kind: 'sort', group, order })
+  }
+
+  /** 只持久化当前订阅的首页展示偏好，不触发内核切换。 */
+  function setHomeGroups(names: string[]) {
+    return saveSelection({ kind: 'homeGroups', names })
+  }
+
+  /** 只收藏当前目录中的实际节点，跳过失效的菜单和内置策略。 */
+  function toggleFavorite(name: string) {
+    if (!catalog.nodeMap.value.has(name)) return
+    return saveSelection({ kind: 'favorite', name, value: !favorites.value.has(name) })
+  }
+
+  /** 只写打开编辑器时的订阅和节点，失效的弹窗不能把备注写给另一份订阅。 */
+  function setNodeNote(id: string, name: string, value: NodeNote) {
+    if (profile.value?.id !== id || !catalog.nodeMap.value.has(name)) return false
+    return saveSelection({ kind: 'nodeNote', name, value })
   }
 
   /** 未传值时仅删除该项偏好，保留其余测速参数和已有选择。 */
@@ -321,6 +369,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
 
   return {
     profiles,
+    unavailableProfiles,
     // 保留订阅相关页面的只读标识，用户主动切换统一走 config.set。
     activeId: computed(() => config.get('activeProfile')),
     profile,
@@ -333,6 +382,11 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     selected,
     sorts,
     setSort,
+    setHomeGroups,
+    favorites,
+    toggleFavorite,
+    nodeNote,
+    setNodeNote,
     hasOverrides,
     ready,
     failure,

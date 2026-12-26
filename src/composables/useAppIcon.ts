@@ -1,5 +1,12 @@
 import { computed, shallowReactive, watch } from 'vue'
 import { client } from '@/services/client'
+import { isTauri } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { probeAction } from '@/services/probe'
+
+/** 探针复用同一批量缓存协议，不给辅助窗口授予通用客户端权限。 */
+type IconBatch = { revision: number; icons?: Record<string, string> }
+const probe = isTauri() && getCurrentWindow().label === 'probe'
 
 /** 同一个应用在列表、流向和排行共用一张 PNG，只订阅已挂载元素涉及的应用。 */
 const images = shallowReactive(new Map<string, string>())
@@ -28,11 +35,10 @@ async function sync() {
   const ids = [...active.keys()].sort()
   const key = JSON.stringify(ids)
   try {
-    const data = await client<{ revision: number; icons?: Record<string, string> }>({
-      action: 'appIcons',
-      ids,
-      known: previous === key ? revision : undefined,
-    })
+    const known = previous === key ? revision : undefined
+    const data = await (probe
+      ? probeAction<IconBatch>({ kind: 'icons', ids, known })
+      : client<IconBatch>({ action: 'appIcons', ids, known }))
     // 初次提取时及时显示。没有可用本机图标的应用不需要持续高频轮询。
     delay = data.icons ? 1500 : Math.min(delay * 2, 10000)
     if (data.icons) {

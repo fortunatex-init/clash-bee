@@ -1,5 +1,9 @@
 //! 只对已合并的规则做离线判断。首条缺少上下文的规则会阻止后续规则被误报为命中。
-use crate::subscriptions::{rule, rule_target};
+pub(super) mod sandbox;
+use crate::{
+    mihomo::storage::RuleCache,
+    subscriptions::{rule, rule_target, unsupported_classical},
+};
 use serde_json::{Value, json};
 use std::net::IpAddr;
 
@@ -105,7 +109,7 @@ fn contains(cidr: &str, ip: IpAddr) -> Decision {
 }
 
 /// 与规则页共用解析逻辑，额外保留 IP 规则的 src 和 no-resolve 参数。
-fn evaluate(raw: &str, process: &str, target: &Target) -> Decision {
+fn evaluate(raw: &str, process: Option<&str>, target: &Target) -> Decision {
     let (kind, rest) = raw.split_once(',').ok_or("runtime")?;
     let kind = kind.trim().to_ascii_uppercase();
     let (pattern, policy) = rule_target(&kind, rest).ok_or("runtime")?;
@@ -113,11 +117,23 @@ fn evaluate(raw: &str, process: &str, target: &Target) -> Decision {
     if policy.trim().is_empty() || pattern.is_empty() {
         return Err("runtime");
     }
+    condition(&kind, pattern, rest.split(',').skip(2), process, target)
+}
+
+/// 主表有策略列，classical 集合没有。分别解析参数后共用相同的条件判断。
+fn condition<'a>(
+    kind: &str,
+    pattern: &str,
+    flags: impl Iterator<Item = &'a str> + Clone,
+    process: Option<&str>,
+    target: &Target,
+) -> Decision {
     if kind == "MATCH" {
         return Ok(true);
     }
     if kind.starts_with("PROCESS-") {
-        return process_matches(&kind, pattern, process);
+        // 单条模拟未填写进程时主动跳过。历史推演缺失进程时不能排除优先规则。
+        return process_matches(kind, pattern, process.ok_or("process")?);
     }
     if kind == "DOMAIN" || kind.starts_with("DOMAIN-") || kind == "GEOSITE" {
         let domain = match target {
@@ -125,8 +141,8 @@ fn evaluate(raw: &str, process: &str, target: &Target) -> Decision {
             Target::Ip(_) => return Ok(false),
             Target::Domain(name) => name,
         };
-        return match kind.as_str() {
-            "DOMAIN" | "DOMAIN-REGEX" | "DOMAIN-WILDCARD" => compare(&kind, domain, pattern),
+        return match kind {
+            "DOMAIN" | "DOMAIN-REGEX" | "DOMAIN-WILDCARD" => compare(kind, domain, pattern),
             "DOMAIN-SUFFIX" => Ok(domain
                 .strip_suffix(&pattern.to_ascii_lowercase())
                 .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))),
@@ -134,12 +150,8 @@ fn evaluate(raw: &str, process: &str, target: &Target) -> Decision {
             _ => Err("runtime"),
         };
     }
-    if matches!(kind.as_str(), "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "IP-ASN") {
-        let flag = |name| {
-            rest.split(',')
-                .skip(2)
-                .any(|s| s.trim().eq_ignore_ascii_case(name))
-        };
+    if matches!(kind, "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "IP-ASN") {
+        let flag = |name| flags.clone().any(|s| s.trim().eq_ignore_ascii_case(name));
         if flag("src") {
             return Err("runtime");
         }
@@ -154,6 +166,95 @@ fn evaluate(raw: &str, process: &str, target: &Target) -> Decision {
     Err("runtime")
 }
 
+/// 一个集合内的各条件共用策略，任一命中即可确定结果。只有全都未命中时才继续主表。
+fn classical<'a>(
+    rows: impl Iterator<Item = &'a str>,
+    process: Option<&str>,
+    target: &Target,
+    no_resolve: bool,
+) -> Decision {
+    let mut result = Ok(false);
+    for raw in rows {
+        let row = raw.trim().trim_start_matches('\u{feff}');
+        if row.is_empty()
+            || row.starts_with(['#', ';'])
+            || row.starts_with("//")
+            || unsupported_classical(row)
+        {
+            continue;
+        }
+        let Some((kind, rest)) = row.split_once(',') else {
+            result = Err("runtime");
+            continue;
+        };
+        let kind = kind.trim().to_ascii_uppercase();
+        let mut fields = rest.split(',');
+        let pattern = if kind.ends_with("-REGEX") {
+            // 正则量词中也可能有逗号，不能把后半段当作额外参数。
+            rest.trim()
+        } else {
+            fields.next().unwrap_or_default().trim()
+        };
+        if pattern.is_empty() || kind == "MATCH" {
+            result = Err("runtime");
+            continue;
+        }
+        let flags = fields.chain(no_resolve.then_some("no-resolve"));
+        match condition(&kind, pattern, flags, process, target) {
+            Ok(true) => return Ok(true),
+            Err(reason) => result = Err(reason),
+            Ok(false) => (),
+        }
+    }
+    result
+}
+
+/// 只用当前订阅已有的集合内容。缺少文件、未知格式或来源地址匹配都不能跳过。
+fn rule_set(
+    rest: &str,
+    providers: &Value,
+    load: impl FnOnce(&str, &Value) -> Option<std::sync::Arc<str>>,
+    process: Option<&str>,
+    target: &Target,
+) -> Decision {
+    let mut fields = rest.split(',').map(str::trim);
+    let name = fields.next().ok_or("runtime")?;
+    if fields.next().is_none_or(str::is_empty) || name.is_empty() {
+        return Err("runtime");
+    }
+    let mut no_resolve = false;
+    for flag in fields {
+        if !flag.eq_ignore_ascii_case("no-resolve") {
+            return Err("runtime");
+        }
+        no_resolve = true;
+    }
+    let provider = &providers[name];
+    if provider["behavior"] != "classical" {
+        return Err("runtime");
+    }
+    if provider["type"] == "inline" {
+        let rows = provider["payload"].as_array().ok_or("runtime")?;
+        if !rows.iter().all(Value::is_string) {
+            return Err("runtime");
+        }
+        return classical(
+            rows.iter().filter_map(Value::as_str),
+            process,
+            target,
+            no_resolve,
+        );
+    }
+    if provider["format"] != "text" {
+        return Err("runtime");
+    }
+    let text = load(name, provider).ok_or("cache")?;
+    if text.trim().is_empty() {
+        return Err("cache");
+    }
+    classical(text.lines(), process, target, no_resolve)
+}
+
 /// 查找同样满足条件的后续域名规则，只解释进程规则的优先级，不改变结果。
 fn later_domain(rows: &[Value], start: usize, target: &Target) -> Option<usize> {
     rows.iter()
@@ -163,13 +264,40 @@ fn later_domain(rows: &[Value], start: usize, target: &Target) -> Option<usize> 
             let raw = row.as_str()?;
             let (kind, _) = raw.split_once(',')?;
             (kind.trim().to_ascii_uppercase().starts_with("DOMAIN")
-                && evaluate(raw, "", target) == Ok(true))
+                && evaluate(raw, Some(""), target) == Ok(true))
             .then_some(index + 1)
         })
 }
 
+/// 模拟时只解析主表实际访问的集合，不拉取远程内容。
+pub(super) fn simulate_profile(
+    data: &Value,
+    root: &std::path::Path,
+    id: uuid::Uuid,
+    local: &[usize],
+    process: &str,
+    input: &str,
+) -> Value {
+    let cache = RuleCache::open(root, id, data);
+    run(
+        &data["rules"],
+        &data["rule-providers"],
+        cache.as_ref(),
+        local,
+        process,
+        input,
+    )
+}
+
 /// 返回原表中的一条规则和从 1 开始的位置。输入本身不回显、不记录。
-pub(super) fn simulate(rules: &Value, local: &[usize], process: &str, input: &str) -> Value {
+fn run(
+    rules: &Value,
+    providers: &Value,
+    cache: Option<&RuleCache>,
+    local: &[usize],
+    process: &str,
+    input: &str,
+) -> Value {
     let process = process.trim().trim_matches('"').trim();
     let Some(target) = target(input) else {
         return json!({"status":"invalid","reason":"invalidTarget"});
@@ -182,7 +310,17 @@ pub(super) fn simulate(rules: &Value, local: &[usize], process: &str, input: &st
         let Some(raw) = row.as_str() else {
             return json!({"status":"unknown","reason":"runtime"});
         };
-        let reason = match evaluate(raw, process, &target) {
+        let decision = match raw.split_once(',') {
+            Some((kind, rest)) if kind.trim().eq_ignore_ascii_case("RULE-SET") => rule_set(
+                rest,
+                providers,
+                |_, provider| cache?.read(provider).map(Into::into),
+                Some(process),
+                &target,
+            ),
+            _ => evaluate(raw, Some(process), &target),
+        };
+        let reason = match decision {
             Ok(false) => continue,
             Ok(true) => None,
             Err(reason) => Some(reason),
@@ -209,6 +347,86 @@ pub(super) fn simulate(rules: &Value, local: &[usize], process: &str, input: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 不需要集合的用例沿用纯内存规则表。
+    fn simulate(rules: &Value, local: &[usize], process: &str, input: &str) -> Value {
+        run(rules, &Value::Null, None, local, process, input)
+    }
+
+    /// 按云端复测的规则顺序创建独立缓存，既不联网也不读取用户订阅。
+    #[test]
+    fn cached_classical_sets_preserve_order_and_origin() {
+        use crate::mihomo::storage::test_rule_cache;
+        let dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let mut data = json!({"rules":["PROCESS-NAME,a,DIRECT","PROCESS-NAME,b,DIRECT"]});
+        for i in 3..=29 {
+            data["rules"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("RULE-SET,r{i},group{i}")));
+            data["rule-providers"][format!("r{i}")] = json!({"type":"http","behavior":"classical","format":"text",
+                "path":format!("./rules/r{i}.list"),"url":format!("https://example.test/{i}")});
+        }
+        let lookup =
+            |data: &Value, target| simulate_profile(data, dir.path(), id, &[28], "", target);
+        assert_eq!(lookup(&data, "github.com")["reason"], "cache");
+        let rules = test_rule_cache(dir.path(), id, &data).join("rules");
+        std::fs::create_dir(&rules).unwrap();
+        for i in 3..=29 {
+            let list = match i {
+                3 => {
+                    "# LAN\nDOMAIN-SUFFIX,lan\nIP-CIDR,192.168.0.0/16,no-resolve\nIP-CIDR6,fc00::/7,no-resolve"
+                }
+                27 | 28 => "URL-REGEX,^https://github.com/\nPROCESS-NAME,x\nDOMAIN,example.test",
+                29 => "DOMAIN-KEYWORD,github\nDOMAIN-SUFFIX,github.com",
+                _ => "DOMAIN-SUFFIX,example.org",
+            };
+            std::fs::write(rules.join(format!("r{i}.list")), list).unwrap();
+        }
+        let result = lookup(&data, "github.com");
+        assert_eq!(result["status"], "match");
+        assert_eq!(result["position"], 29);
+        assert_eq!(result["rule"]["policy"], "group29");
+        assert_eq!(result["local"], true);
+        assert_eq!(lookup(&data, "192.168.0.1")["position"], 3);
+        assert_eq!(lookup(&data, "www.example.org")["position"], 4);
+        std::fs::write(rules.join("r3.list"), "IP-CIDR,192.168.0.0/16").unwrap();
+        assert_eq!(lookup(&data, "github.com")["reason"], "dns");
+        data["rule-providers"]["r3"]["url"] = json!("https://example.test/replaced");
+        assert_eq!(lookup(&data, "github.com")["reason"], "cache");
+        data["rule-providers"]["r3"]["path"] = json!("../rules/r3.list");
+        assert_eq!(lookup(&data, "github.com")["reason"], "cache");
+    }
+
+    /// 集合内未知条件不阻止同一策略的确定命中，但不允许跳过一个未决集合。
+    #[test]
+    fn inline_classical_decisions() {
+        let providers = json!({"set":{"type":"inline","behavior":"classical","payload":["IP-CIDR,10.0.0.0/8","DOMAIN,github.com"]}});
+        let lookup = |rule: &str, host: &str| {
+            run(
+                &json!([rule, "MATCH,DIRECT"]),
+                &providers,
+                None,
+                &[],
+                "",
+                host,
+            )
+        };
+        assert_eq!(
+            lookup("RULE-SET,set,group", "github.com")["status"],
+            "match"
+        );
+        assert_eq!(lookup("RULE-SET,set,group", "example.org")["reason"], "dns");
+        assert_eq!(
+            lookup("RULE-SET,set,group,no-resolve", "example.org")["position"],
+            2
+        );
+        assert_eq!(
+            lookup("RULE-SET,set,group,src", "github.com")["status"],
+            "unknown"
+        );
+    }
 
     /// 不指定应用时跳过进程条件，后缀按标签边界匹配。
     #[test]

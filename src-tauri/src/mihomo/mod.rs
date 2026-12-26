@@ -26,11 +26,27 @@ const CONTROL_TIMEOUT_MS: u64 = 7000;
 pub enum Operation {
     #[serde(rename = "coreApi")]
     Api { call: proxy::api::Call },
-    /// 固定站点的网页响应测量仅使用当前转发实例。
+    /// 内置或用户已保存站点的网页响应测量仅使用当前转发实例。
     #[serde(rename = "checkService")]
-    CheckService {
-        instance: Uuid,
-        site: proxy::service_check::Site,
+    CheckService { instance: Uuid, site: String },
+    /// 每次仅在临时内核中测试一个已保存的节点，站点只接收设置中的 ID。
+    #[serde(rename = "arenaTest")]
+    ArenaTest {
+        run: Uuid,
+        id: Uuid,
+        name: String,
+        provider: Option<String>,
+        sites: Vec<String>,
+    },
+    /// 仅取消匹配本次请求标识的测试。
+    #[serde(rename = "arenaStop")]
+    ArenaStop { run: Uuid },
+    /// 每次仅诊断一个内置项目，不接收任意目标、端口或系统命令。
+    #[serde(rename = "networkDiagnosis")]
+    NetworkDiagnosis {
+        item: proxy::diagnostics::Item,
+        profile: Option<Uuid>,
+        instance: Option<Uuid>,
     },
     #[serde(rename = "serviceStatus")]
     ServiceStatus,
@@ -60,14 +76,29 @@ pub enum Operation {
     },
 }
 
-/// 只接受与客户端一同打包的可执行文件，忽略 PATH 和其他客户端的数据目录。
-pub(crate) fn binary() -> Result<std::path::PathBuf, String> {
+/// 只定位随包内核。直接执行和 Linux 封存映像分别在使用前核对实际内容。
+fn binary_path() -> Result<std::path::PathBuf, String> {
+    #[cfg(not(test))]
     let path = std::env::current_exe()
         .map_err(|_| "无法定位内置内核")?
         .with_file_name(format!("mihomo{}", std::env::consts::EXE_SUFFIX));
+    // 测试可执行文件在 deps 或构建输出子目录，随包内核由 Tauri 放在同一构建的目标目录。
+    #[cfg(test)]
+    let path = Path::new(env!("OUT_DIR"))
+        .ancestors()
+        .find(|dir| dir.ends_with("build"))
+        .and_then(Path::parent)
+        .ok_or("无法定位内置内核")?
+        .join(format!("mihomo{}", std::env::consts::EXE_SUFFIX));
     if !path.is_file() {
         return Err("内置内核缺失，请重新安装客户端".into());
     }
+    Ok(path)
+}
+
+/// 直接启动的实例只接受与构建时摘要一致的内核。
+pub(crate) fn binary() -> Result<std::path::PathBuf, String> {
+    let path = binary_path()?;
     // macOS 签名会改变二进制内容，其完整性由应用包签名保证。
     #[cfg(not(target_os = "macos"))]
     {
@@ -157,10 +188,39 @@ fn information() -> Result<Value, String> {
 struct Probe(
     Child,
     #[cfg(windows)] Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(target_os = "linux")] Option<std::sync::Arc<crate::platform::tun::Session>>,
 );
+
+impl Probe {
+    /// Linux 授权启动时外层进程只用于回收，信号和诊断必须使用实际内核 PID。
+    fn id(&self) -> u32 {
+        #[cfg(target_os = "linux")]
+        if let Some(session) = &self.1 {
+            return session.pid;
+        }
+        self.0.id()
+    }
+
+    /// 授权进程自行核对端口，其他实例由当前进程按 PID 读取。
+    fn listeners(&self) -> std::io::Result<crate::platform::sockets::Listeners> {
+        #[cfg(target_os = "linux")]
+        if let Some(session) = &self.1 {
+            return session.listeners();
+        }
+        crate::platform::sockets::listeners(self.id())
+    }
+}
 
 impl Drop for Probe {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(session) = self.1.take() {
+            // 先关闭会话管道，让监管进程终止并等待自己创建的内核。
+            session.close();
+            drop(session);
+            let _ = self.0.wait();
+            return;
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -200,15 +260,8 @@ fn probe_config(
     }))
 }
 
-/// 通过带随机口令的本地 API 等待就绪。禁用系统代理，避免本地请求绕到其他客户端。
-fn start(
-    executable: &Path,
-    config: &Value,
-    home: &std::path::Path,
-    base: &str,
-    secret: &str,
-    client: &Client,
-) -> Result<Probe, String> {
+/// 普通实例直接使用随包内核。校验和离线测速不经过系统授权。
+fn spawn_local(executable: &Path, config: &Value, home: &std::path::Path) -> Result<Probe, String> {
     let mut command = Command::new(executable);
     command
         .current_dir(home)
@@ -234,7 +287,7 @@ fn start(
     }
     let mut process = Probe(
         command.spawn().map_err(|_| "Mihomo 启动失败")?,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         None,
     );
     // 作业涵盖该内核自行派生的重启进程，避免客户端或服务结束后遗留进程。
@@ -247,6 +300,16 @@ fn start(
         serde_json::to_writer(&mut stdin, config).map_err(|_| "无法提交测速配置")?;
         stdin.flush().map_err(|_| "无法提交测速配置")?;
     }
+    Ok(process)
+}
+
+/// 通过带随机口令的本地 API 等待就绪。授权交互不占用内核的启动超时。
+fn wait_ready(
+    mut process: Probe,
+    base: &str,
+    secret: &str,
+    client: &Client,
+) -> Result<Probe, String> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         if process
@@ -317,7 +380,7 @@ impl Runtime {
         #[cfg(unix)]
         let requested = Command::new("/bin/kill")
             .arg("-TERM")
-            .arg(self.process.0.id().to_string())
+            .arg(self.process.id().to_string())
             .status()
             .is_ok_and(|s| s.success());
         if requested {
@@ -386,7 +449,16 @@ fn non_executable_bundle_has_a_private_runnable_copy() {
 
 /// 启动空载内核，不导入任何订阅中的 TUN、系统代理或监听设置。
 fn launch(debug: bool, home: storage::Home) -> Result<Runtime, String> {
-    let (binary, copy) = executable()?;
+    #[cfg(target_os = "linux")]
+    let mut home = home;
+    #[cfg(target_os = "linux")]
+    let authorized = if home.pending() {
+        None
+    } else {
+        home.authorized.take()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let authorized: Option<Probe> = None;
     let socket = TcpListener::bind("127.0.0.1:0").map_err(|_| "无法分配本地控制端口")?;
     let controller = socket
         .local_addr()
@@ -403,9 +475,26 @@ fn launch(debug: bool, home: storage::Home) -> Result<Runtime, String> {
         .timeout(Duration::from_millis(CONTROL_TIMEOUT_MS))
         .build()
         .map_err(|_| "无法创建本机控制连接")?;
-    drop(socket);
-
-    let process = start(&binary, &config, home.path(), &base, &secret, &client)?;
+    // 授权后的内核已校验并封存，避免再次读取安装目录或创建临时副本。
+    let (process, copy) = match authorized {
+        #[cfg(target_os = "linux")]
+        Some(mut pending) => {
+            drop(socket);
+            pending
+                .1
+                .as_mut()
+                .and_then(std::sync::Arc::get_mut)
+                .ok_or("内核输入不可用")?
+                .start(&config)?;
+            (pending, None)
+        }
+        _ => {
+            let (binary, copy) = executable()?;
+            drop(socket);
+            (spawn_local(&binary, &config, home.path())?, copy)
+        }
+    };
+    let process = wait_ready(process, &base, &secret, &client)?;
     Ok(Runtime {
         process,
         _executable: copy,
@@ -436,6 +525,8 @@ pub fn manage(action: Operation) -> Result<Value, String> {
     check_running(&mut running);
     let connected = proxy::status()["ports"].is_object();
     if matches!(action, Operation::Restart) {
+        // 由实际执行的分支标识重启对象，避免界面用上次轮询结果推断。
+        info["probeOnly"] = json!(!connected);
         *running = if connected {
             None
         } else {
@@ -448,6 +539,7 @@ pub fn manage(action: Operation) -> Result<Value, String> {
 
 /// 退出应用或关闭开发桥时同步回收子进程。
 pub fn shutdown() {
+    proxy::arena::shutdown();
     proxy::shutdown();
     if let Ok(mut running) = RUNNING.lock() {
         *running = None;

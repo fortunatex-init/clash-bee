@@ -184,7 +184,7 @@ export function useLogHistory() {
     head.value = undefined
     error.value = ''
     if (search) debounce = window.setTimeout(() => void fetchPage(), 200)
-    else void fetchPage(false, snapshot)
+    else return fetchPage(false, snapshot)
   }
   watch(source, () => {
     query.value = ''
@@ -231,16 +231,22 @@ export function useLogHistory() {
     } else if (cursors.value.length) cursors.value.pop()
     void fetchPage(false, current.value ? undefined : head.value?.snapshot)
   }
-  /** 停留在旧页时点击继续返回第一屏；已经开始的读取不能覆盖暂停视图。 */
-  function toggle() {
+  /** 继续后仅向当前请求返回暂停时的快照上界，便于区分新记录和翻页带回的旧记录。 */
+  async function toggle() {
     if (current.value) {
       paused.value = true
       ++revision
       reading.value = false
     } else {
+      const previous = paused.value ? head.value?.snapshot : undefined
       paused.value = false
       if (date.value && date.value !== days.value[0]?.date) date.value = ''
-      else reset()
+      else {
+        const request = reset()
+        const token = revision
+        await request
+        if (token === revision && !error.value && !head.value?.failed) return previous
+      }
     }
   }
 

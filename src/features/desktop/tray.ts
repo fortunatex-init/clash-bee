@@ -9,13 +9,13 @@ function label(value: string) {
   return clean.length <= 42 ? clean.join('') : clean.slice(0, 29).join('') + '…' + clean.slice(-10).join('')
 }
 
-/** 仅订阅名称、连接状态和实时速率用于悬浮提示，右键菜单与这些数据无关。 */
+/** 悬浮提示仅显示订阅名称、内核状态和实时速率，无需打开快捷面板。 */
 export function useTrayTooltip() {
   const store = useSubscriptionStore()
   const traffic = useTraffic()
   return computed(() => {
     const profile = store.profile ? label(store.profile.name) : t('未选择订阅', 'No profile selected')
-    const state = traffic.on ? t('已连接', 'Connected') : t('未连接', 'Disconnected')
+    const state = traffic.coreLabel
     const stats = traffic.live?.stats
     const speed = traffic.on && stats && !stats.failed && !traffic.failure
       ? '\n↓ ' + bytes(stats.down) + '/s   ↑ ' + bytes(stats.up) + '/s'

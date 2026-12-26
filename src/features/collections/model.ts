@@ -6,9 +6,12 @@ export function policyNames(view: CollectionView) {
   const values = [...view['proxy-groups'], ...view.proxies]
     .filter((row) => row.source !== 'deleted')
     .map((row) => (typeof row.value === 'object' ? String(row.value.name ?? '') : ''))
-  return [
-    ...new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', ...values.filter(Boolean)]),
-  ]
+  return withBuiltinPolicies(values)
+}
+
+/** 列表与编辑弹窗提供相同的内置策略，保留用户策略原名和顺序。 */
+export function withBuiltinPolicies(values: string[]) {
+  return [...new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', ...values.filter(Boolean)])]
 }
 
 /** 不翻译订阅名称和匹配式，只翻译本地界面状态。 */
@@ -45,6 +48,15 @@ export function parseRule(raw: string) {
   parts.push(raw.slice(start))
   const type = parts.shift() ?? ''
   const match = type.trim().toUpperCase() === 'MATCH'
+  // 与原生端 rule_target 一致，正则内部可以含未转义的逗号，策略位于尾部选项之前。
+  if (/^(DOMAIN|PROCESS-NAME|PROCESS-PATH)-REGEX$/i.test(type.trim()) && parts.length > 2) {
+    let target = parts.length - 1
+    while (target > 1 && /^(no-resolve|src)$/i.test(parts[target].trim())) target--
+    return {
+      type, match, pattern: parts.slice(0, target).join(','),
+      policy: parts[target], options: parts.slice(target + 1).join(','),
+    }
+  }
   const pattern = match ? '' : (parts.shift() ?? '')
   const policy = parts.shift() ?? ''
   return { type, pattern, policy, options: parts.join(','), match }
@@ -61,12 +73,13 @@ export function rowsFor(items: CollectionItem[], section: Section) {
       return {
         item,
         order,
+        rule,
         title: rule.pattern || rule.type,
         subtitle: [rule.type, rule.policy].join(' → '),
       }
     }
     if (section === 'sub-rules') {
-      const n = Array.isArray(value.rules) ? value.rules.length : 0
+      const n = Array.isArray(value.rules) ? value.rules.length : Number(value.count ?? 0)
       return {
         item,
         order,
@@ -79,6 +92,7 @@ export function rowsFor(items: CollectionItem[], section: Section) {
       if (section === 'rule-providers' && typeof value.behavior === 'string') labels.push(value.behavior)
       if (Array.isArray(value.payload) && value.type === 'inline')
         labels.push(String(value.payload.length))
+      else if (value.type === 'inline' && typeof value.count === 'number') labels.push(String(value.count))
       return { item, order, title: String(value.name ?? ''), subtitle: labels.join(' · ') }
     }
     const size =

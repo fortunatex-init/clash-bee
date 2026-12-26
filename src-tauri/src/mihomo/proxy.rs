@@ -1,6 +1,10 @@
 //! 电源键控制的转发实例和测速实例隔离，避免批量测速重载配置时中断正在使用的连接。
 pub(crate) mod api;
+pub(crate) mod arena;
 mod bindings;
+mod capture;
+pub(crate) use capture::{begin_recording, close_recording, poll_recording};
+pub(crate) mod diagnostics;
 pub(crate) mod nodes;
 pub(crate) mod preview;
 pub(crate) mod service_check;
@@ -99,6 +103,24 @@ fn isolate(data: &mut Value) -> Result<()> {
                     | "tuic-server"
             )
     });
+    // 只清理内核本就忽略的 classical 条目，保留原始订阅、增强和主规则序号。
+    if let Some(providers) = root
+        .get_mut("rule-providers")
+        .and_then(Value::as_object_mut)
+    {
+        for provider in providers.values_mut() {
+            if provider["type"] == "inline"
+                && provider["behavior"] == "classical"
+                && let Some(entries) = provider.get_mut("payload").and_then(Value::as_array_mut)
+            {
+                entries.retain(|entry| {
+                    !entry
+                        .as_str()
+                        .is_some_and(crate::subscriptions::unsupported_classical)
+                });
+            }
+        }
+    }
     // 仅在云端没有指定进程识别方式时沿用原先的应用排行默认值。
     root.entry("find-process-mode").or_insert(json!("always"));
     data["allow-lan"] = json!(false);
@@ -193,6 +215,18 @@ fn build_plan(id: uuid::Uuid, mut data: Value, selection: Value, local: &Path) -
     })
 }
 
+impl Plan {
+    /// 导入预判与实际启动共用合并后的入口，不能只检查订阅原文中的混合端口。
+    pub(crate) fn has_inbound(&self) -> bool {
+        self.tun || self.has_non_tun_inbound()
+    }
+
+    /// 自定义监听器和隧道也能接收流量。首页警告与关闭最后一个入口时的停机判断共用此条件。
+    fn has_non_tun_inbound(&self) -> bool {
+        self.bindings.custom() || port_values(&self.ports).next().is_some()
+    }
+}
+
 /// 端口 0 表示关闭，不参与冲突检查。
 fn port_values(ports: &Value) -> impl Iterator<Item = u64> + '_ {
     ["mixed-port", "port", "socks-port"]
@@ -217,7 +251,9 @@ pub(crate) fn forget(local: &Path, id: uuid::Uuid) {
 struct Active {
     monitor: traffic::Monitor,
     /// 先停止日志落盘线程，再关闭内核或服务通道。
-    _logs: crate::journal::stream::Recorder,
+    logs: crate::journal::stream::Recorder,
+    /// 临时日志级别和恢复责任跟随实例，替换内核时不转移到新实例。
+    recording: Option<capture::Recording>,
     core: Engine,
     plan: Plan,
     /// 重启后丢弃上一实例迟到的查询结果。
@@ -225,6 +261,14 @@ struct Active {
 }
 
 impl Active {
+    /// 订阅下载只能走当前实例可用的 HTTP 入口，不能使用用户传入的端口。
+    fn subscription_port(&self) -> Result<u16> {
+        self.plan
+            .bindings
+            .local_port(&self.plan.ports)
+            .map_err(|_| "请为 Bee 代理启用本机混合端口或 HTTP 端口".into())
+    }
+
     /// 端口、网卡和系统代理都已成功接管，才让下一次启动使用本次数据。
     fn publish(mut self) -> Result<Self> {
         match &mut self.core {
@@ -272,6 +316,32 @@ static STATE: Mutex<State> = Mutex::new(State {
     error: None,
 });
 
+/// 只复制当前实例的读句柄，探针汇总不占用启停锁，也不另调控制器。
+pub(crate) fn probe_source() -> Result<Option<(uuid::Uuid, uuid::Uuid, traffic::probe::Shared)>> {
+    let state = STATE.lock().map_err(|_| "内核管理暂时不可用")?;
+    Ok(state
+        .active
+        .as_ref()
+        .map(|a| (a.identity, a.plan.id, a.monitor.recent.clone())))
+}
+
+/// 探针草稿只接收当前生效配置中可直接写入规则的名称，不返回节点配置或凭据。
+pub(crate) fn probe_policies(instance: uuid::Uuid) -> Result<Vec<String>> {
+    let state = STATE.lock().map_err(|_| "unavailable")?;
+    let active = state
+        .active
+        .as_ref()
+        .filter(|a| a.identity == instance)
+        .ok_or("changed")?;
+    Ok(["proxy-groups", "proxies"]
+        .into_iter()
+        .flat_map(|key| active.plan.data[key].as_array().into_iter().flatten())
+        .filter_map(|row| row["name"].as_str())
+        .filter(|s| !s.is_empty() && s.trim() == *s && !s.contains([',', '\r', '\n', '\0']))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// 全部 API 请求均发送给本次启动的随机本机控制器。
 fn send(
     rt: &Runtime,
@@ -303,7 +373,15 @@ fn prepare(plan: &Plan) -> Result<Engine> {
 
 /// 无论由哪个进程启动，都先在独立工作目录中验证配置。
 fn prepare_local(plan: &Plan) -> Result<Runtime> {
-    prepare_home(plan, Home::prepare(&plan.local, plan.id, &plan.data)?)
+    let home = Home::prepare(&plan.local, plan.id, &plan.data)?;
+    #[cfg(target_os = "linux")]
+    let mut home = home;
+    #[cfg(target_os = "linux")]
+    if plan.tun {
+        home.authorized = platform::tun::authorize(&super::binary_path()?, home.path())?
+            .map(|(child, session)| super::Probe(child, Some(std::sync::Arc::new(session))));
+    }
+    prepare_home(plan, home)
 }
 
 /// 预检和最终接管使用相同的配置加载路径，不把控制器或订阅原文写入目录。
@@ -355,6 +433,17 @@ fn load_config(plan: &Plan, rt: &Runtime, mut data: Value) -> Result<()> {
     Ok(())
 }
 
+/// 下载前重新检查实例，返回端口后立即释放锁，不能阻塞用户断开代理。
+pub(crate) fn subscription_port() -> Result<u16> {
+    let mut state = STATE.lock().map_err(|_| "内核管理暂时不可用")?;
+    check(&mut state);
+    state
+        .active
+        .as_ref()
+        .ok_or("请先在运行概览中启动内核，再通过 Bee 代理下载订阅")?
+        .subscription_port()
+}
+
 /// HTTP 系统代理优先使用混合端口，不能把纯 SOCKS 端口当作 HTTP 使用。
 fn system_port(ports: &Value) -> Result<u16> {
     ["mixed-port", "port"]
@@ -383,12 +472,15 @@ pub(super) fn switch_tun(rt: &mut Runtime, enabled: bool) -> Result<()> {
         .patch(format!("{}/configs", rt.base))
         .timeout(Duration::from_secs(if enabled { 20 } else { 5 }))
         .body(json!({"tun":{"enable":enabled}}).to_string());
-    let failure = if enabled {
-        "TUN 未能启用，请检查网卡权限及其他 VPN 的路由冲突"
-    } else {
-        "TUN 未能关闭，请检查内核状态"
+    // 仅在启用确实失败后查询 Mihomo 权限，避免阻止已有网卡或已授权的内核。
+    let failure = || {
+        if enabled {
+            platform::interface::tun_start_failure(rt.process.id())
+        } else {
+            "TUN 未能关闭，请检查内核状态"
+        }
     };
-    send(rt, request).map_err(|_| failure)?;
+    send(rt, request).map_err(|_| failure())?;
     let config: Value = serde_json::from_reader(send(
         rt,
         rt.client
@@ -402,9 +494,13 @@ pub(super) fn switch_tun(rt: &mut Runtime, enabled: bool) -> Result<()> {
 }
 
 /// 不接受缺失值或内核回报与目标不一致的结果，防止误报已接管。
-fn confirm_tun(config: &Value, enabled: bool, failure: &str) -> Result<()> {
+fn confirm_tun(
+    config: &Value,
+    enabled: bool,
+    failure: impl FnOnce() -> &'static str,
+) -> Result<()> {
     if config["tun"]["enable"].as_bool() != Some(enabled) {
-        return Err(failure.into());
+        return Err(failure().into());
     }
     Ok(())
 }
@@ -430,7 +526,7 @@ fn activate_local(plan: &Plan, rt: &mut Runtime) -> Result<()> {
         .patch(format!("{}/configs", rt.base))
         .body(plan.ports.to_string());
     send(rt, req)?;
-    bindings::confirm_ports(&expected, rt.process.0.id())?;
+    bindings::confirm_ports(&expected, || rt.process.listeners())?;
     if plan.tun {
         switch_tun(rt, true)?;
     }
@@ -458,22 +554,34 @@ fn start(plan: Plan, mut core: Engine) -> Result<Active> {
             traffic::Monitor::remote(plan.local.clone(), plan.hits.clone(), ch.clone())
         }
     };
+    // 服务和本地内核共用已脱敏的单消费者日志流，录制期间也不重复拉取。
+    let recent = monitor.recent.clone();
+    let observe = move |through, batch| {
+        if let Ok(mut recent) = recent.lock() {
+            recent.observe_logs(through, batch);
+        }
+    };
     let logs = match &core {
         Engine::Local(rt) => {
             let reader = rt.logs.as_ref().map(|stream| stream.reader());
-            crate::journal::stream::Recorder::start(move || reader.as_ref().map(|r| r.take()))
+            crate::journal::stream::Recorder::start(
+                move || reader.as_ref().map(|r| r.take()),
+                observe,
+            )
         }
         #[cfg(windows)]
         Engine::Service(ch) => {
             let channel = ch.clone();
-            crate::journal::stream::Recorder::start(move || {
-                serde_json::from_value(channel.call(&Request::TakeLogs).ok()?).ok()
-            })
+            crate::journal::stream::Recorder::start(
+                move || serde_json::from_value(channel.call(&Request::TakeLogs).ok()?).ok(),
+                observe,
+            )
         }
     };
     Ok(Active {
         monitor,
-        _logs: logs,
+        logs,
+        recording: None,
         core,
         plan,
         identity: uuid::Uuid::new_v4(),
@@ -566,10 +674,17 @@ pub fn snapshot() -> Value {
     check(&mut state);
     let mut view = json!({"ports":state.active.as_ref().map(|a|&a.plan.ports),"error":state.error});
     match state.system.active() {
-        Ok(enabled) => view["systemProxy"] = json!(enabled),
+        Ok(enabled) => {
+            view["systemProxy"] = json!(enabled);
+            if !enabled && state.system.changed_externally() {
+                view["systemProxyChanged"] = json!(true);
+            }
+        }
         Err(message) => view["syncError"] = json!(message),
     }
     if let Some(active) = state.active.as_ref().filter(|a| a.identity == identity) {
+        view["subscriptionProxyReady"] = json!(active.subscription_port().is_ok());
+        view["tunOnly"] = json!(active.plan.tun && !active.plan.has_non_tun_inbound());
         view["connectionCount"] = json!(active.monitor.connection_count());
         match result {
             Ok(mut runtime) => {
@@ -648,12 +763,12 @@ fn update_single(active: &mut Active, next: &Plan) -> Result<bool> {
         return Ok(false);
     }
     if old.tun != next.tun {
-        // Windows 在两种权限边界间切换，必须先准备新的候选进程。
-        #[cfg(windows)]
+        // Windows 服务与 Linux 临时能力都与实例绑定，关闭时也要回到普通进程。
+        #[cfg(any(windows, target_os = "linux"))]
         {
             return Ok(false);
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let Engine::Local(rt) = &mut active.core;
             if old.data != next.data || old.choices != next.choices {
@@ -735,15 +850,10 @@ fn update_single(active: &mut Active, next: &Plan) -> Result<bool> {
         if changed != next.data {
             return Ok(false);
         }
-        match &active.core {
-            Engine::Local(rt) => patch_setting(rt, key, value)?,
-            #[cfg(windows)]
-            Engine::Service(ch) => {
-                ch.call(&Request::Patch {
-                    key: key.into(),
-                    value: value.clone(),
-                })?;
-            }
+        active.core.patch(key, value)?;
+        if key == "log-level" {
+            // 用户的显式修改优先，停止录制时不能再覆盖这次选择。
+            active.release_override();
         }
         return Ok(true);
     }
@@ -770,9 +880,15 @@ fn exited(state: &mut State) -> bool {
 }
 
 /// 采集线程不等待管理锁，防止停机等待采集退出时相互阻塞。
-pub(super) fn check_background() {
+pub(super) fn check_background(missing: bool) {
     if let Ok(mut state) = STATE.try_lock() {
-        exited(&mut state);
+        if missing && exited(&mut state) {
+            return;
+        }
+        // 复用采样线程检查浮窗失联和上次恢复失败，不为每次录制另起常驻线程。
+        if let Some(active) = &mut state.active {
+            active.expire_recording();
+        }
     }
 }
 
@@ -828,7 +944,7 @@ pub(super) fn replace(new: Result<Plan>, force: bool, restart: bool, adopt: bool
             let plan = new?;
             let initial = state.active.is_none();
             plan.bindings.check()?;
-            if !plan.tun && !plan.bindings.custom() && port_values(&plan.ports).next().is_none() {
+            if !plan.has_inbound() {
                 // 纯 TUN 配置没有其他入口。关闭最后一个入口时同步断开，不能让用户卡在开启状态。
                 if state.active.as_ref().is_some_and(|a| {
                     a.plan.id == plan.id && a.plan.tun && a.plan.ports == plan.ports
@@ -947,11 +1063,11 @@ mod tests {
     fn tun_confirmation_requires_exact_core_response() {
         let yes = json!({"tun":{"enable":true}});
         let no = json!({"tun":{"enable":false}});
-        assert!(confirm_tun(&yes, true, "fail").is_ok());
-        assert!(confirm_tun(&no, false, "fail").is_ok());
-        assert!(confirm_tun(&no, true, "fail").is_err());
-        assert!(confirm_tun(&yes, false, "fail").is_err());
-        assert!(confirm_tun(&json!({}), false, "fail").is_err());
+        assert!(confirm_tun(&yes, true, || unreachable!()).is_ok());
+        assert!(confirm_tun(&no, false, || unreachable!()).is_ok());
+        assert_eq!(confirm_tun(&no, true, || "denied").unwrap_err(), "denied");
+        assert!(confirm_tun(&yes, false, || "fail").is_err());
+        assert!(confirm_tun(&json!({}), false, || "fail").is_err());
     }
 
     #[test]
@@ -979,12 +1095,29 @@ mod tests {
         }
     }
 
+    /// 单独的 SOCKS 端口、监听器或隧道同样能在 TUN 关闭后维持转发。
+    #[test]
+    fn tun_stop_hint_accounts_for_every_remaining_inbound() {
+        for mut data in [
+            json!({"port":8181}),
+            json!({"mixed-port":8182}),
+            json!({"socks-port":8183}),
+            json!({"listeners":[{"type":"http","listen":"127.0.0.1","port":8184}]}),
+            json!({"tunnels":["tcp,127.0.0.1:8185,127.0.0.1:8186"]}),
+        ] {
+            data["tun"] = json!({"enable":true});
+            let plan = build_plan(uuid::Uuid::nil(), data, Value::Null, Path::new(".")).unwrap();
+            assert!(plan.has_non_tun_inbound());
+        }
+    }
+
     /// 纯 TUN 允许不配置 HTTP 端口，候选配置保留路由设置但不接管网络。
     #[test]
     fn tun_only_is_staged_disabled_and_local_setting_wins() {
         let raw = b"tun: {enable: true, auto-route: false, mtu: 1470, stack: mixed}";
         let p = plan(uuid::Uuid::nil(), raw, Value::Null, Path::new(".")).unwrap();
         assert!(p.tun);
+        assert!(!p.has_non_tun_inbound());
         assert_eq!(p.ports, json!({}));
         assert_eq!(p.data["tun"]["enable"], false);
         assert_eq!(p.data["tun"]["auto-route"], false);

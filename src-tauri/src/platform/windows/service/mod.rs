@@ -190,6 +190,12 @@ pub(crate) fn require_ready() -> Result<()> {
     }
 }
 
+/// 仅用于本机核对端口监听，不改变服务管道协议，也不向前端传递进程号。
+pub(crate) fn core_pid() -> Option<u32> {
+    allow_network_change().ok()?;
+    super::parents::service_core(manager::pid().ok()??)
+}
+
 /// 隔离进程始终返回未安装，避免读取或影响用户的真实服务。
 pub(crate) fn status() -> Result<Value> {
     if allow_network_change().is_err() {

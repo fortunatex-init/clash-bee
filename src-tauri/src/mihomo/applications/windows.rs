@@ -352,6 +352,15 @@ fn icon_paths(
     (direct, host)
 }
 
+/// 窗口没有连接端点。后台直接读取本地版本，避免枚举时淘汰采样器的活动进程缓存。
+pub(crate) fn window_owner(path: &str) -> Owner {
+    let version = product_names::read_product_name(path).unwrap_or_default();
+    let owner = classify(file("", path), path, &version, None);
+    let (direct, host) = icon_paths(&owner, path, &version, None);
+    icons::observe(&owner, direct, host);
+    owner
+}
+
 impl Resolver for Windows {
     /// 按子进程和宿主路径去重，同一个运行时可同时属于不同应用。
     fn resolve(&self, rows: &[Probe<'_>]) -> Vec<Owner> {

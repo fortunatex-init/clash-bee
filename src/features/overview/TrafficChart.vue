@@ -20,13 +20,17 @@ function series(key: 'up' | 'down') {
   samples.value.forEach((sample, i) => {
     const x = start + i * 10
     const y = 94 - (88 * sample[key]) / peak.value
-    line += i ? ` C${x - 5} ${previous} ${x - 5} ${y} ${x} ${y}` : `M${x} ${y}`
+    // 把未采满的区间收拢到首点，保持每次路径指令数相同，便于浏览器平滑过渡。
+    line += i ? ` C${x - 5} ${previous} ${x - 5} ${y} ${x} ${y}`
+      : `M${x} ${y}` + ` C${x} ${y} ${x} ${y} ${x} ${y}`.repeat(Math.max(0, 40 - samples.value.length))
     previous = y
   })
   // 只填充已有采样的时间区间，断开后不留下色块。
   return {
     key,
     line,
+    // 端点与曲线共用最后一次真实采样，空序列不显示脉冲。
+    end: previous,
     area: samples.value.length > 1 ? `${line} V94 H${start} Z` : '',
     color: key === 'down' ? 'var(--brand)' : 'var(--mint)',
   }
@@ -56,51 +60,55 @@ const speeds = computed(() =>
           <span class="arr"><component :is="i ? ArrowUp : ArrowDown" :size="14" /></span>{{ label }}
         </div>
         <p>
-          <b>{{ speeds[i][0] }}</b
-          ><span>{{ speeds[i][1] }}/s</span>
+          <b :key="speeds[i][1]" :aria-label="speeds[i][0]">
+            <i v-for="(digit, j) in speeds[i][0]" :key="j" class="digit" aria-hidden="true">
+              <Transition name="roll"><i :key="digit">{{ digit }}</i></Transition>
+            </i>
+          </b>
+          <span>{{ speeds[i][1] }}/s</span>
         </p>
       </div>
     </div>
-    <svg
-      v-if="traffic.on && !traffic.live?.stats?.failed"
-      class="stream"
-      viewBox="0 0 390 100"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      <path
-        v-for="line in [6, 28, 50, 72, 94]"
-        :key="line"
-        :d="'M0 ' + line + ' H390'"
-        stroke="var(--line)"
-        stroke-dasharray="3 4"
-      />
-      <defs>
-        <linearGradient
-          v-for="curve in curves"
-          :id="'stream-' + curve.key"
-          :key="curve.key"
-          x2="0"
-          y2="1"
-        >
-          <stop :stop-color="curve.color" stop-opacity=".29" />
-          <stop offset="1" :stop-color="curve.color" stop-opacity=".015" />
-        </linearGradient>
-      </defs>
-      <g v-for="curve in curves" :key="curve.key">
-        <path :d="curve.area" :fill="`url(#stream-${curve.key})`" />
+    <div v-if="traffic.on && !traffic.live?.stats?.failed" class="stream" aria-hidden="true">
+      <svg viewBox="0 0 390 100" preserveAspectRatio="none">
         <path
-          :d="curve.line"
-          fill="none"
-          stroke-width="2"
-          :stroke="curve.color"
-          vector-effect="non-scaling-stroke"
+          v-for="line in [6, 28, 50, 72, 94]"
+          :key="line"
+          :d="'M0 ' + line + ' H390'"
+          stroke="var(--line)"
+          stroke-dasharray="3 4"
         />
-      </g>
-    </svg>
+        <defs>
+          <linearGradient
+            v-for="curve in curves"
+            :id="'stream-' + curve.key"
+            :key="curve.key"
+            x2="0"
+            y2="1"
+          >
+            <stop :stop-color="curve.color" stop-opacity=".29" />
+            <stop offset="1" :stop-color="curve.color" stop-opacity=".015" />
+          </linearGradient>
+        </defs>
+        <g v-for="curve in curves" :key="(traffic.runtime?.instance ?? '') + curve.key">
+          <path :d="curve.area" :fill="`url(#stream-${curve.key})`" />
+          <path
+            :d="curve.line"
+            fill="none"
+            stroke-width="2"
+            :stroke="curve.color"
+            vector-effect="non-scaling-stroke"
+          />
+        </g>
+      </svg>
+      <template v-if="samples.length">
+        <i v-for="curve in curves" :key="(traffic.runtime?.instance ?? '') + curve.key"
+          class="endpoint" :style="{ top: curve.end + '%', color: curve.color }" />
+      </template>
+    </div>
     <div v-else-if="traffic.on" class="no-traffic">{{ t('流量统计不可用') }}</div>
     <div v-else class="no-traffic">
-      <Activity :size="24" />{{ t('当前未连接，暂无实时速率', 'Disconnected. No live speeds.') }}
+      <Activity :size="24" />{{ t('内核未运行，暂无实时速率', 'Core not running. No live speeds.') }}
     </div>
     <div class="traffic-footer">
       <button class="daily-totals" :title="t('流量统计')" @click="$router.push('/traffic')">
@@ -122,7 +130,48 @@ const speeds = computed(() =>
   </section>
 </template>
 <style scoped>
+/* 只滚动变化的数位，跨单位时直接替换整组，避免旧数字配上新单位。 */
+.digit { position: relative; display: inline-block; overflow: clip; }
+.digit, .digit i { font-style: normal; }
+.digit i { display: block; }
+.roll-leave-active { position: absolute; inset: 0; }
+.stream svg { width: 100%; height: 100%; }
+.endpoint {
+  position: absolute;
+  right: 0;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--card);
+  border-radius: 50%;
+  background: currentColor;
+  transform: translate(50%, -50%);
+}
+/* 曲线和圆点使用同样的过渡时间，保留原来的后台采样周期。 */
+@media (prefers-reduced-motion: no-preference) {
+  .speeds { animation: rates-in .37s ease-out; }
+  .stream { animation: chart-in .88s ease-out; }
+  .stream g path { transition: d 1.35s linear; }
+  .endpoint { transition: top 1.35s linear; }
+  .endpoint::before {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: sample-pulse 1.5s ease-out infinite;
+  }
+  .roll-enter-active, .roll-leave-active { transition: transform .36s cubic-bezier(.22,.74,.3,1); }
+  .roll-enter-from { transform: translateY(100%); }
+  .roll-leave-to { transform: translateY(-100%); }
+}
+@keyframes sample-pulse {
+  from { opacity: .31; transform: scale(1); }
+  to { opacity: 0; transform: scale(3.1); }
+}
+@keyframes rates-in { from { opacity: .25; transform: translateY(5px); } }
+@keyframes chart-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 .stream {
+  position: relative;
   /* 让图表填充卡片剩余空间，避免 SVG 的固有宽高比在连接后挤下订阅卡片。 */
   margin-top: 12px;
   height: 0;

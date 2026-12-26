@@ -3,7 +3,7 @@
 mod advanced_network_tests;
 mod network;
 use super::collections::RuleSets;
-use super::{Entry, Result, Selection, Storage, collections, commit, read, save};
+use super::{Entry, Result, Selection, Storage, collections, commit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -399,7 +399,7 @@ fn settings_view(cloud: &Value, fields: &Overlay) -> Result<Value> {
 }
 
 /// 高级设置中的路由集合名称来自集合编辑器，改名后旧列表草稿也应失效。
-fn revision(bytes: &[u8], patch: &Value, providers: Option<&Value>) -> Result<String> {
+pub(super) fn revision(bytes: &[u8], patch: &Value, providers: Option<&Value>) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(bytes);
     hash.update([0]);
@@ -480,18 +480,19 @@ pub(super) fn access(
     entry: &Entry,
     active: bool,
     area: &str,
+    detail: Option<(String, String)>,
     expected: Option<String>,
     change: Option<Value>,
 ) -> Result<Value> {
     let group = match area {
         "settings" => "advanced",
-        "collections" | "appRoutes" => "collections",
+        "collections" | "appRoutes" | "ruleIndex" => "collections",
         _ => return Err(BAD.into()),
     };
-    let raw = std::fs::read(storage.profile(entry.id)).map_err(|_| "无法读取订阅文件")?;
+    let raw = storage.raw(entry.id)?;
     let data = super::document_json(&raw)?;
     let path = storage.selection(entry.id);
-    let mut selected: Selection = read(&path)?;
+    let mut selected: Selection = storage.overrides(entry.id)?;
     let mut patch = selected.extra.get(group).cloned().unwrap_or_default();
     let version = |changes: &Value, selected: &Selection| {
         let providers = selected
@@ -502,6 +503,15 @@ pub(super) fn access(
         revision(&raw, changes, providers)
     };
     if let Some(action) = change.as_ref() {
+        if area == "ruleIndex"
+            && (!matches!(
+                action["section"].as_str(),
+                Some("rules" | "rule-providers" | "sub-rules")
+            ) || action["kind"] == "routeApp"
+                || detail.is_some())
+        {
+            return Err(BAD.into());
+        }
         if area == "appRoutes" && (action["section"] != "rules" || action["kind"] != "routeApp") {
             return Err(BAD.into());
         }
@@ -540,6 +550,8 @@ pub(super) fn access(
         settings
     } else if area == "appRoutes" {
         collections::route_view(&data, &patch)?
+    } else if area == "ruleIndex" {
+        collections::rule_index(&data, &patch, detail)?
     } else {
         collections::view(&data, &patch)?
     };
@@ -550,7 +562,9 @@ pub(super) fn access(
         let profile = super::profile_view(entry, &raw, &selection)?;
         // 断开时同样检查三类代理端口；此处构造方案不会创建内核、占用端口或连接服务。
         crate::mihomo::proxy::plan(entry.id, &raw, selection, &storage.local)?;
-        commit(storage, active, &[&path], || save(&path, &selected))?;
+        commit(storage, active, &[&path], || {
+            storage.save_selection(entry.id, &selected)
+        })?;
         result["profile"] = profile;
     }
     Ok(result)

@@ -8,6 +8,8 @@ import { t } from '@/lib/i18n'
 
 /** 除运行状态外均来自随包内核的版本信息。 */
 interface CoreStatus {
+  /** 仅重启请求返回，区分离线测速实例与转发内核。 */
+  probeOnly?: boolean
   version: string
   running: boolean
   os: string
@@ -133,10 +135,14 @@ onMounted(() => refresh())
       {{ t('项目源码：', 'Project source: ') }}https://github.com/fortunatex-init/clash-bee
     </p>
     <footer>
-      <span role="status" v-if="restarted">{{ t('内核已重启', 'Core restarted') }}</span>
+      <span role="status" v-if="restarted && status?.probeOnly === !traffic.on">{{
+        status.probeOnly
+          ? t('测速内核已就绪，转发内核未启动。', 'Test core ready. The forwarding core is stopped.')
+          : t('内核已重启', 'Core restarted')
+      }}</span>
       <Button :disabled="busy" @click="refresh(true)"
         ><LoaderCircle v-if="busy" class="spinning" /><RotateCw v-else />{{
-          t('重启内核', 'Restart core')
+          traffic.on ? t('重启内核', 'Restart core') : t('重启测速内核', 'Restart test core')
         }}</Button
       >
     </footer>

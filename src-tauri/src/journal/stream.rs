@@ -38,8 +38,59 @@ struct Buffer {
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Batch {
     entries: Vec<Entry>,
+    /// 仅在客户端分流临时开启的路由事件，不参与管道序列化或普通日志写入。
+    #[serde(skip)]
+    probe: Vec<Entry>,
     lost: bool,
     disconnected: bool,
+}
+
+impl Batch {
+    /// 探针只从已脱敏的 info 消息读取路由结果，时间统一换算为 Unix 毫秒。
+    pub(crate) fn routes(&self) -> impl Iterator<Item = (i64, &str)> {
+        self.entries
+            .iter()
+            .chain(&self.probe)
+            .filter(|e| e.level == "info")
+            .map(|e| (e.received / 1000, e.message.as_str()))
+    }
+
+    /// 管道断流或积压丢弃时，不能把空批次当作没有新连接。
+    pub(crate) fn incomplete(&self) -> bool {
+        self.lost || self.disconnected
+    }
+}
+
+/// 恢复级别时，管道或本地队列内可能还有上一次录制的事件。按接收时间隔离到批次排空。
+struct PrivateWindow {
+    from: i64,
+    until: i64,
+    minimum: u8,
+}
+
+/// 一次取出的日志可能横跨多次录制及设置变更。普通历史只保留用户原本允许的级别。
+fn isolate(windows: &mut Vec<PrivateWindow>, batch: &mut Batch, through: i64) {
+    if windows.is_empty() {
+        return;
+    }
+    let mut regular = Vec::new();
+    for entry in std::mem::take(&mut batch.entries) {
+        if windows
+            .iter()
+            .any(|w| (w.from..=w.until).contains(&entry.received) && rank(&entry.level) < w.minimum)
+        {
+            // warning/error 也可能因 silent 临时变为 info 而多出，探针只需要 info 路由。
+            if entry.level == "info"
+                && (entry.message.starts_with("[TCP] ") || entry.message.starts_with("[UDP] "))
+            {
+                batch.probe.push(entry);
+            }
+        } else {
+            regular.push(entry);
+        }
+    }
+    batch.entries = regular;
+    windows.retain(|w| w.until >= through);
 }
 
 /// 尊重本次内核的日志级别，热更新无需重连已有控制器。
@@ -93,19 +144,25 @@ impl Reader {
         buf.size = 0;
         Batch {
             entries: std::mem::take(&mut buf.entries),
+            probe: Vec::new(),
             lost: std::mem::take(&mut buf.lost),
             disconnected: buf.disconnected,
         }
     }
 
     /// 单行异常或接收端过慢时不允许日志挤占代理进程内存。
-    fn push(&self, item: Option<Entry>) {
+    fn push(&self, item: Option<Entry>, minimum: &AtomicU8) {
         let mut buf = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         buf.disconnected = false;
-        if let Some(item) = item {
+        if let Some(mut item) = item {
+            // 解析和脱敏期间可能已经恢复级别。在队列锁内重新确认，避免迟到的临时消息越过隔离尾批。
+            item.received = now();
+            if rank(&item.level) < minimum.load(Ordering::Acquire) {
+                return;
+            }
             let size = item.message.len() + item.fields.as_ref().map_or(0, String::len) + 160;
             if buf.size + size <= MAX_BATCH {
                 buf.entries.push(item);
@@ -152,14 +209,14 @@ impl Stream {
                             }
                             if part.last() == Some(&b'\n') {
                                 if discard {
-                                    incoming.push(None);
+                                    incoming.push(None, &threshold);
                                 } else if let Some(item) = record(
                                     &line,
                                     &controller,
                                     &secret,
                                     threshold.load(Ordering::Relaxed),
                                 ) {
-                                    incoming.push(Some(item));
+                                    incoming.push(Some(item), &threshold);
                                 } else if let Ok(mut buf) = incoming.0.lock() {
                                     buf.disconnected = false;
                                 }
@@ -183,7 +240,7 @@ impl Stream {
     }
     /// 更新最低级别，不修改配置文件或连接状态。
     pub(crate) fn set_level(&self, level: &str) {
-        self.minimum.store(rank(level), Ordering::Relaxed);
+        self.minimum.store(rank(level), Ordering::Release);
     }
     /// 获取已脱敏事件的单消费者句柄。
     pub(crate) fn reader(&self) -> Reader {
@@ -201,11 +258,44 @@ impl Drop for Stream {
 pub(crate) struct Recorder {
     stop: mpsc::Sender<()>,
     handle: Option<thread::JoinHandle<()>>,
+    /// 每个转发实例独立持有，服务和本地内核都在写盘前执行同一份过滤。
+    private: Arc<Mutex<Vec<PrivateWindow>>>,
 }
 impl Recorder {
+    /// 提升内核级别之前先建立隔离，防止第一批临时日志进入历史。
+    pub(crate) fn begin_probe(&self, original: &str) {
+        let mut windows = self
+            .private
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        windows.push(PrivateWindow {
+            from: now(),
+            until: i64::MAX,
+            minimum: rank(original),
+        });
+    }
+
+    /// 只有内核和接收端都已恢复才结束隔离，尚未读取的尾批仍按原级别筛选。
+    pub(crate) fn end_probe(&self) {
+        let mut windows = self
+            .private
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(window) = windows.last_mut()
+            && window.until == i64::MAX
+        {
+            window.until = now();
+        }
+    }
+
     /// 从本机内存或服务管道立即取得一批事件，避免对窗口请求和连接统计造成长时间阻塞。
-    pub(crate) fn start(read: impl Fn() -> Option<Batch> + Send + 'static) -> Self {
+    pub(crate) fn start(
+        read: impl Fn() -> Option<Batch> + Send + 'static,
+        observe: impl Fn(i64, Option<Arc<Batch>>) + Send + 'static,
+    ) -> Self {
         let (stop, rx) = mpsc::channel();
+        let private = Arc::new(Mutex::new(Vec::new()));
+        let windows = private.clone();
         let handle = thread::Builder::new()
             .name("log-writer".into())
             .spawn(move || {
@@ -215,7 +305,16 @@ impl Recorder {
                         rx.recv_timeout(Duration::from_millis(450)),
                         Err(mpsc::RecvTimeoutError::Timeout)
                     );
-                    let batch = read();
+                    // 以开始读取的时刻为准，避免把管道往返期间尚未取出的日志误报为已交付。
+                    let through = now();
+                    let batch = read().map(|mut batch| {
+                        let mut windows = windows
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        isolate(&mut windows, &mut batch, through);
+                        Arc::new(batch)
+                    });
+                    observe(through / 1000, batch.clone());
                     let disconnected = batch.as_ref().is_none_or(|b| b.disconnected);
                     if !done && disconnected != offline {
                         if disconnected {
@@ -254,7 +353,11 @@ impl Recorder {
                 "Could not start core logging",
             );
         }
-        Self { stop, handle }
+        Self {
+            stop,
+            handle,
+            private,
+        }
     }
 }
 impl Drop for Recorder {
@@ -293,8 +396,71 @@ mod tests {
         }
         assert!(serialized.contains("example.test") && serialized.contains("selected"));
         let reader = Reader::default();
-        reader.push(Some(item));
+        reader.push(Some(item), &AtomicU8::new(rank("info")));
         assert_eq!(reader.take().entries.len(), 1);
+        assert!(reader.take().entries.is_empty());
+    }
+
+    /// 同一批跨越两轮录制，前后普通事件保持原样，临时路由不会出现在普通条目或序列化结果中。
+    #[test]
+    fn private_probe_tail_stays_out_of_history() {
+        let mut windows = vec![
+            PrivateWindow {
+                from: 100,
+                until: 200,
+                minimum: rank("warning"),
+            },
+            PrivateWindow {
+                from: 300,
+                until: 400,
+                minimum: rank("silent"),
+            },
+        ];
+        let mut batch = Batch::default();
+        for (received, level, message) in [
+            (99, "info", "before"),
+            (100, "info", "[TCP] only-probe"),
+            (120, "warning", "kept"),
+            (200, "info", "[UDP] tail"),
+            (300, "error", "quiet"),
+            (310, "info", "unrelated"),
+            (400, "info", "[TCP] private"),
+            (401, "info", "after"),
+        ] {
+            batch.entries.push(Entry {
+                received,
+                level: level.into(),
+                message: message.into(),
+                fields: None,
+                english: None,
+            });
+        }
+        isolate(&mut windows, &mut batch, 401);
+        assert!(windows.is_empty());
+        assert_eq!(
+            batch.entries.iter().map(|e| e.received).collect::<Vec<_>>(),
+            [99, 120, 401]
+        );
+        assert_eq!(
+            batch.probe.iter().map(|e| e.received).collect::<Vec<_>>(),
+            [100, 200, 400]
+        );
+        let json = serde_json::to_string(&batch).unwrap();
+        assert!(!json.contains("[TCP]") && !json.contains("[UDP]") && !json.contains("quiet"));
+    }
+
+    /// 解析时仍是 info，入队前恢复到 error 时不应留下临时消息。
+    #[test]
+    fn recheck_threshold_after_decode() {
+        let item = record(
+            br#"{"level":"info","message":"[TCP] private"}"#,
+            "",
+            "",
+            rank("info"),
+        )
+        .unwrap();
+        let reader = Reader::default();
+        reader.push(Some(item), &AtomicU8::new(rank("error")));
         assert!(reader.take().entries.is_empty());
     }
 }

@@ -16,6 +16,8 @@ const draft = ref<number | ''>('')
 const days = computed(() => config.get(props.scope))
 const title = computed(() => {
   switch (props.scope) {
+    case 'nodeQualityRetentionDays':
+      return t('节点测速历史保留时间', 'Node test retention')
     case 'connectionRetentionDays':
       return t('连接历史保留时间', 'Connection history retention')
     case 'trafficRetentionDays':

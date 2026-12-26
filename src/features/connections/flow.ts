@@ -3,12 +3,14 @@ import type { Row } from './snapshot'
 /** 按应用、实际出口和目标聚合，不将策略组当成额外的物理跳点。 */
 export type Column = 'app' | 'exit' | 'host'
 export type Direction = 'both' | 'down' | 'up'
+/** 时光机只按连接数分配流带，独立于实时和历史的方向选择。 */
+type Weight = Direction | 'connections'
 
 /** 仅合计已有采样基线的方向，零速率与暂时未知分开显示。 */
 interface Rates {
   down?: number
   up?: number
-  /** 当前视图下用于排序和计算线宽的总速率。 */
+  /** 当前视图下的绘图权重，分别表示速率、累计字节或连接数。 */
   rate?: number
 }
 
@@ -54,8 +56,12 @@ function endpoints(row: Row) {
   }
 }
 
-/** 只累加有采样基线的连接。全都缺少基线时保持未知。 */
-function accumulate(target: Rates, value: Rates, direction: Direction) {
+/** 回放没有方向与速率，合并长尾时沿用原节点已汇总的权重。 */
+function accumulate(target: Rates, value: Rates & { connections?: number }, direction: Weight) {
+  if (direction === 'connections') {
+    target.rate = (target.rate ?? 0) + (value.connections ?? value.rate ?? 1)
+    return
+  }
   for (const key of ['down', 'up'] as const) {
     const rate = value[key]
     if (rate == null || !Number.isFinite(rate) || rate < 0) continue
@@ -69,7 +75,7 @@ function group(
   column: Column,
   samples: ReturnType<typeof endpoints>[],
   rows: Row[],
-  direction: Direction,
+  direction: Weight,
   capacity: number,
 ) {
   const lookup = new Map<string, FlowNode>()
@@ -161,7 +167,7 @@ function layoutLinks(links: Link[], peak: number, maxWidth: number, startOffset 
 }
 
 /** 布局覆盖整个筛选结果。仅折叠长尾的标签，流量与连接数全部保留。 */
-export function buildFlow(rows: Row[], direction: Direction, width: number, height: number) {
+export function buildFlow(rows: Row[], direction: Weight, width: number, height: number) {
   const samples = rows.map(endpoints)
   const app = group('app', samples, rows, direction, Infinity)
   const exit = group('exit', samples, rows, direction, Math.min(5, Math.max(3, Math.floor(height / 66))))

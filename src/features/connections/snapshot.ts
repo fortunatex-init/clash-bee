@@ -72,7 +72,7 @@ export function endpoint(host?: string, port?: string) {
 }
 
 /** 与流量统计按相同的出口分类。内置拒绝策略和无出口记录不算代理。 */
-export function route(item: Connection): Row['route'] {
+export function route(item: Pick<Connection, 'chains'>): Row['route'] {
   const hop = item.chains?.[0]
   if (hop === 'DIRECT') return 'direct'
   return !hop || hop === 'PASS' || hop === 'REJECT' || hop === 'REJECT-DROP' ? 'other' : 'proxy'

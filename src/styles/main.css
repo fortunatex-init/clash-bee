@@ -128,8 +128,6 @@ svg {
 .topbar,
 .demo,
 .hero-copy .connection,
-.uptime,
-.node-pick,
 .node-speed,
 .section-title,
 .period,
@@ -420,65 +418,41 @@ h3 {
     transform: none;
   }
 }
-/* 航线背景与按钮分层，保留原来的连接区域高度和点击范围。 */
+/* 航线以整张卡片为定位基准，状态区和底部的策略组共用渐变。 */
+.overview-card {
+  position: relative;
+  isolation: isolate;
+  background: linear-gradient(116deg, #092763 2%, #1247c8 48%, #197ffd);
+  border-radius: var(--r);
+  box-shadow: 0 6px 16px #0f45a418;
+}
 .hero {
-  height: clamp(195px, 25.75vh, 258px);
+  min-height: clamp(145px, 18.5vh, 204px);
+  padding-block: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-radius: calc(var(--r) + 2px);
-  background: linear-gradient(116deg, #092763 2%, #1247c8 48%, #197ffd);
+  border-radius: var(--r) var(--r) 0 0;
   color: #fff;
-  position: relative;
   overflow: hidden;
-  isolation: isolate;
-  box-shadow: 0 6px 20px #2b60c22b;
 }
 .hero-copy {
   padding-left: clamp(26px, 3vw, 49px);
 }
 .hero-copy .connection {
-  gap: 13px;
-  font-size: clamp(28px, 2.42vw, 36px);
-  font-weight: 690;
-  line-height: 1.25;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
   letter-spacing: 0.2px;
 }
 .connection > i {
-  width: 13px;
-  height: 13px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #1cd8a3;
-  box-shadow: 0 0 0 5px #1cebb02b;
+  box-shadow: 0 0 0 4px #1cebb02b;
   margin: 0 4px;
-}
-.uptime {
-  margin-top: 10px;
-  gap: 7px;
-  color: #e1edff;
-  font-size: 13px;
-}
-.uptime b {
-  font-size: 14px;
-  font-weight: 520;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.35px;
-}
-.node-pick {
-  background: #103985c9;
-  color: #fff;
-  min-height: 46px;
-  gap: 11px;
-  padding: 8px 13px;
-  border: 1px solid #ffffff47;
-  border-radius: 13px;
-  margin-top: clamp(20px, 3vh, 34px);
-  box-shadow: 0 3px 12px #06266a21;
-}
-.node-pick:hover {
-  background: #1d55bf;
-  transform: translateY(-2px);
-  box-shadow: 0 5px 12px #06266a40;
 }
 .flag {
   width: 23px;
@@ -487,25 +461,12 @@ h3 {
   box-shadow: 0 0 0 1px #6c778226;
   overflow: hidden;
 }
-.node-pick strong {
-  font-weight: 580;
-  font-size: 14px;
-}
-.node-pick > svg:last-child {
-  color: #d6e8ff;
-}
 .node-speed {
   font-size: 12px;
   color: var(--positive);
   font-weight: 550;
   gap: 6px;
   white-space: nowrap;
-}
-.node-pick .node-speed {
-  padding-left: 13px;
-  border-left: 1px solid #8392b33b;
-  margin-left: 4px;
-  color: #0c9d77;
 }
 .bars {
   display: inline-flex;
@@ -537,8 +498,8 @@ h3 {
   border-radius: 50%;
   background: #fff;
   color: var(--ocean-blue);
-  width: clamp(91px, 12.3vh, 120px);
-  margin-right: 7%;
+  width: clamp(74px, 10.4vh, 104px);
+  margin-right: 8%;
   box-shadow:
     0 8px 26px #00266e40,
     0 0 0 10px #ffffff38,
@@ -577,19 +538,8 @@ h3 {
   background: #91a0b7;
   box-shadow: 0 0 0 5px #8f9db820;
 }
-.dark .hero {
+.dark .overview-card {
   background: linear-gradient(116deg, #102347 2%, #103684 48%, #155cad);
-  box-shadow: var(--shadow);
-}
-.dark .node-pick {
-  background: #19243eaa;
-  border-color: #a7beff39;
-}
-.dark .node-pick:hover {
-  background: #202d4d;
-}
-.dark .node-pick .node-speed {
-  color: var(--positive);
 }
 .dark .power {
   color: #b6dcff;

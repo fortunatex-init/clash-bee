@@ -201,7 +201,7 @@ fn run(copy: Value) -> Result<Value> {
     }
     let mut process = Probe(
         cmd.spawn().map_err(|_| FAIL)?,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         None,
     );
     let mut input = process.0.stdin.take().ok_or(FAIL)?;
@@ -286,6 +286,38 @@ mod tests {
         assert!(!result.to_string().contains("example.test"));
         assert_eq!(raw["tun"]["enable"], true);
         assert_eq!(raw["mixed-port"], 7899);
+    }
+
+    /// 仅过滤 classical 中内核本来就跳过的规则，不能静默改变主规则或域名集合。
+    #[test]
+    fn classical_url_regex_is_omitted_only_in_core_copy() {
+        let data = json!({
+            "rules":["RULE-SET,ads,REJECT","MATCH,DIRECT"],
+            "rule-providers":{
+                "ads":{"type":"inline","behavior":"classical","payload":[
+                    "URL-REGEX,^https://example.test/","DOMAIN,example.test",
+                    " url-regex ,x","DOMAIN-KEYWORD,URL-REGEX"
+                ]},
+                "names":{"type":"inline","behavior":"domain","payload":["url-regex.test"]}
+            }
+        });
+        let copy = offline(&data).unwrap();
+        assert_eq!(copy["rules"], data["rules"]);
+        assert_eq!(
+            copy["rule-providers"]["names"],
+            data["rule-providers"]["names"]
+        );
+        assert_eq!(
+            copy["rule-providers"]["ads"]["payload"],
+            json!(["DOMAIN,example.test", "DOMAIN-KEYWORD,URL-REGEX"])
+        );
+        assert_eq!(
+            data["rule-providers"]["ads"]["payload"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
     }
 
     /// 错误仅包含结构化位置，不让内核日志把规则明文或凭据带回 WebView。

@@ -270,7 +270,7 @@ function search(item: Entry) {
       <template v-else-if="!item.all">
         <span class="net-meta">{{ delayText(item) }}</span>
         <button class="net-link" :disabled="busy" @click="test(item.name)">
-          <Zap :size="14" />{{ t('测速', 'Test') }}
+          <Zap :size="14" fill="currentColor" fill-opacity="0.23" />{{ t('测速', 'Test') }}
         </button>
       </template>
       <button class="net-link" :disabled="busy" @click="navigate(item)">
@@ -300,7 +300,7 @@ function search(item: Entry) {
             :disabled="busy"
             @click="test(opened.name)"
           >
-            <Zap :size="14" />{{ t('代理测速', 'Test proxy') }}
+            <Zap :size="14" fill="currentColor" fill-opacity="0.23" />{{ t('代理测速', 'Test proxy') }}
           </button>
           <button
             v-if="opened.all"
@@ -308,7 +308,7 @@ function search(item: Entry) {
             :disabled="busy"
             @click="automatic && opened.fixed ? (confirmGroupTest = true) : test(opened.name, true)"
           >
-            <Zap :size="14" />{{ t('整组测速', 'Test group') }}
+            <Zap :size="14" fill="currentColor" fill-opacity="0.23" />{{ t('整组测速', 'Test group') }}
           </button>
         </template>
       </div>
@@ -369,7 +369,7 @@ function search(item: Entry) {
             {{ automatic ? t('固定', 'Pin') : t('选择', 'Select') }}
           </button>
           <button class="net-link" :disabled="busy" @click="test(member.name)">
-            <Zap :size="14" />{{ t('测速', 'Test') }}
+            <Zap :size="14" fill="currentColor" fill-opacity="0.23" />{{ t('测速', 'Test') }}
           </button>
           <button class="net-link" :disabled="busy" @click="inspect(member.name)">
             {{ t('详情', 'Details') }}

@@ -37,6 +37,97 @@ fn sample(n: usize, download: u64) -> Snapshot {
     snapshot
 }
 
+/// 跨界连接按存续区间取交集，截止毫秒排除新连接，流量与敏感字段不进入回放。
+#[test]
+fn replay_overlaps_window_without_paging_or_byte_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut recorder = Recorder::default();
+    recorder.record(local, &sample(24, 10), 100);
+    recorder.record(local, &sample(24, 20), 700_000);
+    recorder.record(local, &sample(26, 30), 800_000);
+    let filter = || Filter {
+        replay: true,
+        replay_start: Some(200_000),
+        query: "A.EXAMPLE".into(),
+        protocol: "TCP".into(),
+        route: "direct".into(),
+        ..Default::default()
+    };
+    let first = query(local, filter(), 0).unwrap();
+    assert_eq!(first["start"], 200_000);
+    assert_eq!(first["end"], 800_000);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 12);
+    let row = &first["rows"][0];
+    assert_eq!(row["started"], 100);
+    assert_eq!(row["seen"], 800_000);
+    assert_eq!(row["node"], "DIRECT");
+    assert!(row.get("download").is_none());
+    assert!(!first.to_string().contains("private"));
+    let last = query(
+        local,
+        Filter {
+            replay_start: None,
+            ..filter()
+        },
+        500_000,
+    )
+    .unwrap();
+    assert_eq!(last["start"], 500_000);
+    assert_eq!(last["end"], 800_001);
+    assert_eq!(last["rows"].as_array().unwrap().len(), 13);
+    let expired = query(local, filter(), 800_001).unwrap();
+    assert_eq!(expired["rows"], json!([]));
+}
+
+/// 整段概览不携带明细，两段通过相同快照读取，分界秒的新连接只在后一段出现。
+#[test]
+fn replay_overview_and_segments_share_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path();
+    let mut recorder = Recorder::default();
+    recorder.record(local, &sample(2, 1), 100);
+    recorder.record(local, &sample(4, 2), 600_000);
+    recorder.record(local, &sample(4, 3), 1_200_000);
+    let filter = || Filter {
+        replay: true,
+        replay_start: Some(0),
+        end: Some(1_200_000),
+        route: "direct".into(),
+        ..Default::default()
+    };
+    let overview = query(
+        local,
+        Filter {
+            replay_overview: true,
+            ..filter()
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(overview["end"], 1_200_000);
+    assert_eq!(overview["step"], 10);
+    assert_eq!(overview["peaks"][59], 1);
+    assert_eq!(overview["peaks"][60], 2);
+    assert!(overview.get("rows").is_none());
+    recorder.record(local, &sample(6, 4), 1_200_100);
+    let snapshot = overview["snapshot"].as_i64();
+    for (offset, expected) in [(0, 1), (600_000, 2)] {
+        let part = query(
+            local,
+            Filter {
+                replay_start: Some(offset),
+                snapshot,
+                ..filter()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(part["end"], offset + 600_000);
+        assert_eq!(part["rows"].as_array().unwrap().len(), expected);
+    }
+}
+
 /// 两种保留期独立生效，候选列表只包含应用字段，不携带目标和私有路径。
 #[test]
 fn simulation_uses_distinct_retained_apps() {

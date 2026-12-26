@@ -1,4 +1,5 @@
 //! 桌面网络只允许转向本应用已就绪的回环端口。测试环境不能写入宿主系统。
+pub(crate) mod interface;
 pub(crate) mod sockets;
 #[cfg(windows)]
 pub(crate) mod windows;
@@ -14,6 +15,10 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as native;
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux::dialog::SaveDialog;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::tun;
 pub(crate) use native::icons;
 
 type Result<T> = std::result::Result<T, String>;
@@ -48,6 +53,23 @@ pub fn allow_network_change() -> Result<()> {
     Ok(())
 }
 
+/// 只读当前桌面代理，既不改变会话所有权，也不把代理地址和认证信息返回给界面。
+pub(crate) fn proxy_state(port: Option<u16>) -> &'static str {
+    if allow_network_change().is_err() {
+        return "unknown";
+    }
+    native::System
+        .read()
+        .map(|settings| native::classify_proxy(&settings, port))
+        .unwrap_or("unknown")
+}
+
+/// 系统代理使用 IPv4 回环端口，只认本机地址，不发起额外的域名解析。
+fn proxy_matches(host: &str, actual: Option<u16>, expected: Option<u16>) -> bool {
+    expected.is_some_and(|port| port != 0 && Some(port) == actual)
+        && (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"))
+}
+
 /// 启用前校验权限，避免中途打断现有转发。禁用时不做权限拦截。
 pub fn check_tun() -> Result<()> {
     allow_network_change()?;
@@ -80,6 +102,8 @@ struct Owned<S> {
 pub(crate) struct Proxy<B: Backend> {
     backend: B,
     owned: Option<Owned<B::Settings>>,
+    /// 仅在本次接管后回读到不同设置时标记，供界面区分外部变更与正常关闭。
+    changed_externally: bool,
 }
 pub type SystemProxy = Proxy<native::System>;
 
@@ -88,7 +112,13 @@ impl<B: Backend> Proxy<B> {
         Self {
             backend,
             owned: None,
+            changed_externally: false,
         }
+    }
+
+    /// 只报告已经确认的变更，不额外读取或修改系统设置。
+    pub fn changed_externally(&self) -> bool {
+        self.changed_externally
     }
 
     /// 检测到外部接管后立即放弃所有权。重新开启必须由用户明确操作。
@@ -98,6 +128,7 @@ impl<B: Backend> Proxy<B> {
                 return Ok(true);
             }
             self.owned = None;
+            self.changed_externally = true;
         }
         Ok(false)
     }
@@ -114,6 +145,7 @@ impl<B: Backend> Proxy<B> {
         };
         if self.owned.as_ref().is_some_and(|o| o.installed != current) {
             self.owned = None;
+            self.changed_externally = true;
             if !explicit {
                 return Ok(());
             }
@@ -131,9 +163,12 @@ impl<B: Backend> Proxy<B> {
                 before: self.backend.released(&current)?,
                 installed: current,
             });
+            self.changed_externally = false;
             return Ok(());
         }
-        self.install(current, target)
+        self.install(current, target)?;
+        self.changed_externally = false;
+        Ok(())
     }
 
     /// 提交一次端口变更或临时释放，始终保留会话开始前的系统快照。
@@ -217,6 +252,7 @@ impl<B: Backend> Proxy<B> {
     /// 关闭、退出和内核异常时共用。失败保留快照，允许下次重试。
     pub fn restore(&mut self) -> Result<()> {
         if !self.active()? {
+            self.changed_externally = false;
             return Ok(());
         }
         if let Some(record) = &self.owned {
@@ -293,11 +329,33 @@ mod tests {
         p.enable(8123, true, false).unwrap();
         p.backend.current.set(5000);
         p.enable(8124, false, false).unwrap();
+        assert!(p.changed_externally());
         p.restore().unwrap();
+        assert!(!p.changed_externally());
         assert_eq!(p.backend.current.get(), 5000);
         p.enable(8125, true, false).unwrap();
         p.restore().unwrap();
         assert_eq!(p.backend.current.get(), 5000);
+    }
+
+    /// 轮询识别外部修改后持续提示，直到用户主动重新接管或关闭。
+    #[test]
+    fn external_change_survives_polling_until_explicit_enable() {
+        let mut p = Proxy::new(Memory {
+            current: std::rc::Rc::new(Cell::new(1080)),
+            fail: Cell::new(false),
+        });
+        assert!(!p.changed_externally());
+        p.enable(8123, true, false).unwrap();
+        p.backend.current.set(5000);
+        for _ in 0..2 {
+            assert!(!p.active().unwrap());
+            assert!(p.changed_externally());
+            assert_eq!(p.backend.current.get(), 5000);
+        }
+        p.enable(8123, true, false).unwrap();
+        assert!(!p.changed_externally());
+        assert!(p.active().unwrap());
     }
 
     /// 新端口遭拒不能导致丢失已有代理的恢复能力。
@@ -350,6 +408,7 @@ mod tests {
         p.publish(None, false, false, || Ok(())).unwrap();
         assert_eq!(p.backend.current.get(), 1080);
         assert!(!p.active().unwrap());
+        assert!(!p.changed_externally());
     }
 
     /// 新端口发布过程中被其他程序接管时，不得把旧端口或原始设置写回。
@@ -397,5 +456,16 @@ mod tests {
     fn tests_cannot_write_host_network() {
         assert!(check_tun().is_err());
         assert!(allow_network_change().is_err());
+        assert_eq!(proxy_state(Some(7890)), "unknown");
+    }
+
+    /// 外部主机、错误端口、缺少 HTTP 入口都不能当成本应用的回环代理。
+    #[test]
+    fn proxy_requires_local_host_and_known_port() {
+        assert!(proxy_matches("127.0.0.1", Some(7890), Some(7890)));
+        assert!(proxy_matches("LOCALHOST", Some(7890), Some(7890)));
+        assert!(!proxy_matches("127.0.0.1.example", Some(7890), Some(7890)));
+        assert!(!proxy_matches("127.0.0.1", Some(7891), Some(7890)));
+        assert!(!proxy_matches("127.0.0.1", None, None));
     }
 }

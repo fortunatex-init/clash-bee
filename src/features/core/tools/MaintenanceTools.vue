@@ -254,7 +254,7 @@ onMounted(() => {
           </button>
         </form>
         <template v-if="reply">
-          <p :class="reply.Status === 0 ? 'tool-ok' : 'tool-error'">
+          <p class="dns-response" :class="reply.Status === 0 ? 'tool-ok' : 'tool-error'">
             {{ t('响应码', 'Response code') }} · {{ reply.Status }}
           </p>
           <div v-for="group in records" :key="group.label">
@@ -268,7 +268,7 @@ onMounted(() => {
                   <th>{{ t('记录值', 'Data') }}</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody class="dns-answers">
                 <tr v-for="(row, i) in group.rows" :key="i">
                   <td>{{ row.name }}</td>
                   <td>{{ row.type }}</td>
@@ -278,7 +278,7 @@ onMounted(() => {
               </tbody>
             </table>
           </div>
-          <p v-if="!records.length" class="tool-note">{{ t('未返回记录', 'No records returned') }}</p>
+          <p v-if="!records.length" class="tool-note dns-empty">{{ t('未返回记录', 'No records returned') }}</p>
           <details>
             <summary>{{ t('完整响应', 'Full response') }}</summary>
             <pre class="tool-code">{{ JSON.stringify(reply, null, 2) }}</pre>
@@ -473,6 +473,15 @@ onMounted(() => {
   <ToolPrompt ref="prompt" />
 </template>
 <style scoped>
+/* 应答到达后只错开前三行，大量记录不延迟阅读。 */
+@media (prefers-reduced-motion: no-preference) {
+  .dns-response, .dns-empty { animation: dns-fade .2s ease-out; }
+  .dns-answers tr:nth-child(-n+3) { animation: dns-answer .16s .02s ease-out backwards; }
+  .dns-answers tr:nth-child(2) { animation-delay: .055s; }
+  .dns-answers tr:nth-child(3) { animation-delay: .09s; }
+}
+@keyframes dns-fade { from { opacity: .2; } }
+@keyframes dns-answer { from { opacity: 0; transform: translateY(4px); } }
 .notice {
   padding: 9px 12px;
   border-radius: 10px;

@@ -31,22 +31,20 @@ watch(
       <span><ShieldAlert :size="23" /></span>
       <div>
         <h2 id="system-proxy-title">{{ t('系统代理需要处理', 'System proxy needs attention') }}</h2>
-        <small>{{ t('连接前确认', 'Confirm before connecting') }}</small>
+        <small>{{ t('接管系统代理前确认') }}</small>
       </div>
     </header>
     <p id="system-proxy-explain">
       {{
         t(
           '检测到系统代理已经指向本次要使用的端口。可能是上次没有正常退出，或其他代理程序留下的设置。',
-          'The system proxy already points to the port this connection will use. It may be left over from an earlier session or another proxy app.',
         )
       }}
     </p>
     <p class="hint">
       {{
         t(
-          '自动处理会由 Clash Bee 接管当前系统代理，断开后再关闭。手动处理不会改动系统设置，需要你先关闭其他代理程序后再连接。',
-          'Automatic handling lets Clash Bee take over the current system proxy and turn it off after disconnecting. Manual handling leaves system settings unchanged, so close the other proxy app before connecting again.',
+          '自动处理会让 Clash Bee 接管系统代理，并在停止内核时关闭系统代理。手动处理会保留当前设置，请先关闭其他代理程序或系统代理，然后重试。',
         )
       }}
     </p>

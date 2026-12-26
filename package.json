@@ -1,6 +1,6 @@
 {
   "name": "clash-bee",
-  "version": "0.0.3-rc.2",
+  "version": "0.0.3-rc.7",
   "license": "GPL-3.0-only",
   "private": true,
   "packageManager": "pnpm@12.16.1",

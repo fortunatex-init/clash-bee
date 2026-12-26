@@ -43,6 +43,15 @@ function stamp(seconds: number, clock = false) {
   )
 }
 
+/** 自定义周期为零表示主动关闭，跟随订阅时服务商以后仍可提供周期。 */
+function periodLabel(profile: Subscription) {
+  if (profile.customMinutes === 0) return t('自动更新关闭')
+  const minutes = profile.customMinutes ?? profile.serverMinutes
+  return minutes
+    ? minutes + ' ' + t('分钟')
+    : t('跟随订阅') + ' · ' + t('未指定周期')
+}
+
 // 恢复没有当前订阅的备份后，概览不应从列表中擅自选取第一项。
 const visibleProfiles = computed(() => {
   if (!props.summary) return store.profiles
@@ -65,7 +74,7 @@ const rows = computed(() =>
       profile,
       nodes: store.nodeCount(profile),
       online: profile.source === 'url',
-      period: profile.customMinutes ?? profile.serverMinutes,
+      period: periodLabel(profile),
       id: profile.id,
       name: profile.name,
       updated: stamp(profile.updatedAt, true),
@@ -89,7 +98,7 @@ const rows = computed(() =>
     <div class="section-title">
       <h2>
         {{ summary ? t('当前订阅') : t('我的订阅')
-        }}<small v-if="!summary">{{ count(rows.length, '订阅') }}</small>
+        }}<small v-if="!summary">{{ count(rows.length + store.unavailableProfiles.length, '订阅') }}</small>
       </h2>
       <div class="profile-actions">
         <ImportSubscription :compact="summary" />
@@ -99,6 +108,33 @@ const rows = computed(() =>
       </div>
     </div>
     <div :class="{ 'card-grid': !summary }">
+      <template v-if="!summary">
+        <article v-for="row in store.unavailableProfiles" :key="row.id" class="mini-card unavailable">
+          <h3 class="profile-name" :title="row.name">{{ row.name }}</h3>
+          <p>
+            {{
+              t(
+                '无法读取订阅或本地设置，请检查文件或重新导入。',
+                'Cannot read this profile or its settings. Check the files or import it again.',
+              )
+            }}
+          </p>
+          <div class="row-actions">
+            <Button
+              v-if="row.source === 'url'"
+              variant="outline"
+              :disabled="store.busy"
+              @click="store.refresh(row.id)"
+            >
+              <RefreshCw :class="{ spinning: store.updating === row.id }" />
+              {{ t('重新下载', 'Download again') }}
+            </Button>
+            <Button variant="outline" :disabled="store.busy" @click="actions?.removeUnavailable(row)">
+              {{ t('删除订阅') }}
+            </Button>
+          </div>
+        </article>
+      </template>
       <article
         v-for="row in rows"
         :key="row.id"
@@ -112,16 +148,17 @@ const rows = computed(() =>
         :class="summary ? 'sub-body' : ['mini-card', { active: row.active }]"
       >
         <div class="sub-name">
-          <span class="cloudbox"
-            ><component :is="row.active ? CloudCheck : Cloud" :size="summary ? 25 : 20"
-          /></span>
+          <span class="cloudbox">
+            <Transition name="cloud">
+              <component :is="row.active ? CloudCheck : Cloud" :size="summary ? 25 : 20" />
+            </Transition>
+          </span>
           <div>
             <h3>
-              <span class="profile-name" :title="row.name">{{ row.name }}</span>              <span
-                v-if="row.active"
-                class="tag"
-                >{{ t('使用中') }}</span
-              >
+              <span class="profile-name" :title="row.name">{{ row.name }}</span>
+              <Transition name="badge">
+                <span v-if="row.active" class="tag">{{ t('使用中') }}</span>
+              </Transition>
             </h3>
             <p>
               <span>{{ t(summary ? '上次更新' : '更新于') }} {{ row.updated }}</span>
@@ -145,10 +182,12 @@ const rows = computed(() =>
             <p>
               <strong>{{ row.used }}</strong> / {{ row.total }}
             </p>
-            <span v-if="row.overQuota" class="quota-badge">{{ row.overQuotaLabel }}</span>
-            <span v-else-if="row.percent !== null" :class="{ warning: row.warning }">
-              {{ row.percent }}%
-            </span>
+            <Transition name="quota">
+              <span v-if="row.percent !== null" :key="row.percent"
+                :class="{ 'quota-badge': row.overQuota, warning: row.warning }">
+                {{ row.overQuotaLabel ?? row.percent + '%' }}
+              </span>
+            </Transition>
           </div>
           <div
             v-if="row.percent !== null"
@@ -177,7 +216,7 @@ const rows = computed(() =>
             :aria-label="t('订阅设置')"
             @click="actions?.configure(row.profile)"
           >
-            <Clock3 :size="13" />{{ row.period ? row.period + ' ' + t('分钟') : t('自动更新关闭') }}
+            <Clock3 :size="13" />{{ row.period }}
           </button>
           <span v-if="summary && !row.online" class="small-muted">{{ t('本地文件') }}</span>
           <Button
@@ -243,6 +282,45 @@ const rows = computed(() =>
   height: 37px;
   border-radius: 11px;
 }
+/* 新旧图标与标签不同时占位，避免切换时挤动订阅名。 */
+.cloud-leave-active,
+.badge-leave-active {
+  display: none;
+}
+/* 订阅卡按 ID 复用，只有实际用量变化才从旧进度过渡，旧标签不参与排版。 */
+.quota-leave-active { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .meter span { transition: width .42s cubic-bezier(.2,.8,.25,1); }
+  .quota-enter-active { animation: quota-update .28s ease-out; }
+  /* 仅在已有卡片切换为当前订阅时播放，首次加载和概览不播放。 */
+  .mini-card {
+    transition: border-color .28s ease;
+  }
+  .mini-card.active .cloud-enter-active {
+    animation: cloud-settle .42s ease-out;
+  }
+  /* CloudCheck 的第一条路径从右上向左下绘制，反向描边让勾从左侧起笔。 */
+  .mini-card.active .cloud-enter-active :deep(path:first-child) {
+    stroke-dasharray: 12;
+    animation: draw-check .34s .06s ease-out backwards;
+  }
+  .mini-card .badge-enter-active {
+    animation: badge-pop .36s .08s ease-out backwards;
+  }
+}
+@keyframes quota-update { from { opacity: 0; transform: translateY(3px); } }
+@keyframes cloud-settle {
+  from { transform: scale(.85); }
+  60% { transform: scale(1.08); }
+}
+@keyframes draw-check {
+  from { stroke-dashoffset: -12; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes badge-pop {
+  from { opacity: 0; transform: scale(.8); }
+  65% { opacity: 1; transform: scale(1.07); }
+}
 .mini-card .sub-name {
   gap: 10px;
   margin-right: 28px;
@@ -251,7 +329,11 @@ const rows = computed(() =>
   outline: 2px solid var(--brand);
   outline-offset: 3px;
 }
-.mini-card:not(.active):hover {
+.unavailable p {
+  margin: 12px 0;
+  color: var(--warning);
+}
+.mini-card:not(.active, .unavailable):hover {
   border-color: var(--brand);
   cursor: pointer;
 }

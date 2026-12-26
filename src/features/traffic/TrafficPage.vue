@@ -61,6 +61,8 @@ async function clearHistory() {
 }
 const period = ref<Period>('day')
 const offset = ref(0)
+const plot = ref<HTMLElement>()
+const rankings = ref<HTMLElement>()
 
 /** 切换到另一种统计周期时回到当前日、周或月。 */
 function choosePeriod(next: Period) {
@@ -141,6 +143,24 @@ const totals = computed(() => {
   return result
 })
 const total = computed(() => totals.value.up + totals.value.down)
+// 只消费切换时段后的第一份快照，空数据、读取失败及后续轮询均不重播。
+let changedPeriod = false
+watch([period, offset], () => { changedPeriod = true })
+watch([() => traffic.live, () => traffic.failure], () => {
+  if (!changedPeriod) return
+  changedPeriod = false
+  if (error.value || !total.value || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const stacks = plot.value?.querySelectorAll('.stack')
+  stacks?.forEach((bar, i) => {
+    bar.animate([{ transform: 'scaleY(0)' }, { transform: 'scaleY(1)' }], {
+      duration: 310, delay: i * Math.min(20, 140 / stacks.length), easing: 'ease-out', fill: 'backwards',
+    })
+  })
+  // 排行区最多高 480px，仅播放首屏的进度条，避免为大量域名创建动画。
+  rankings.value?.querySelectorAll('li:nth-child(-n+10) .track i').forEach(bar => {
+    bar.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 410, easing: 'ease-out' })
+  })
+}, { flush: 'post' })
 const share = computed(() => (total.value ? Math.round((totals.value.proxy / total.value) * 100) : 0))
 /** 已结束但未采样到的短连接仅显示为未归类，不归入直连或代理。 */
 function unknown(v: Pick<Hour, 'up' | 'down' | 'proxy' | 'direct'>) {
@@ -313,7 +333,7 @@ const ranks = computed(() =>
         <span>{{ peak ? bytes(peak) : '' }}</span><span>{{ peak ? bytes(peak / 2) : '' }}</span
         ><span>0</span>
       </div>
-      <div class="traffic-bars">
+      <div ref="plot" class="traffic-bars">
         <div v-if="!total" class="zero">
           <ChartNoAxesColumn :size="24" />{{
             loading ? t('读取中…', 'Loading…') : t('该时段暂无流量', 'No traffic in this period')
@@ -338,7 +358,7 @@ const ranks = computed(() =>
       </div>
     </div>
   </section>
-  <div class="ranks">
+  <div ref="rankings" class="ranks">
     <section v-for="col in ranks" :key="col.key" class="panel rank">
       <h2><component :is="col.icon" :size="17" />{{ col.title }}</h2>
       <div v-if="!col.items.length" class="blank">
@@ -604,6 +624,7 @@ li {
   white-space: nowrap;
 }
 .stack {
+  transform-origin: bottom;
   display: flex;
   flex-direction: column;
   width: 74%;
@@ -703,6 +724,7 @@ li + li {
   border-radius: 4px;
 }
 .track i {
+  transform-origin: left;
   display: block;
   border-radius: inherit;
   height: 100%;

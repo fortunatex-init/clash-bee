@@ -45,6 +45,12 @@ const inspection = ref<Inspection>()
 const error = ref('')
 const pending = ref(false)
 const locked = computed(() => pending.value || updating.value)
+// 与原生更新进度约定一致。只在阶段变化时切换提示，下载数字更新不反复闪烁。
+const updatePhase = computed(() => {
+  if (progress.value > 100) return 'install'
+  if (progress.value === 100) return 'verify'
+  return progress.value ? 'download' : 'prepare'
+})
 const title = computed(
   () =>
     ({
@@ -139,7 +145,7 @@ function selectChannel(event: Event) {
   void saveUpdate({ channel })
 }
 
-/** 手动检查不受启动开关限制。没有新版本时关闭弹窗，只用消息提示结果。 */
+/** 手动检查不受启动开关限制。没有新版本时留在弹窗内显示结果。 */
 async function check() {
   if (!preferences.value) return readInfo()
   if (installable.value && release.value) {
@@ -147,13 +153,7 @@ async function check() {
   }
   resetPrompt()
   release.value = undefined
-  const result = await client<Release>({ action: 'checkUpdate' })
-  if (!result.available) {
-    modal.value?.close()
-    notify(t('没有可用更新', 'No update available'))
-    return
-  }
-  release.value = result
+  release.value = await client<Release>({ action: 'checkUpdate' })
 }
 
 /** 桌面端原生另存为，网页调试只接收已加密的字符串。 */
@@ -263,14 +263,20 @@ async function submit() {
             : t('仅接收正式版。', 'Only stable releases are included.') }}</p>
         </template>
         <p v-else-if="pending">{{ t('正在读取…', 'Loading…') }}</p>
-        <div v-if="release?.available" class="result">
+        <div v-if="release" class="result">
           <strong
-            >{{ t('发现新版本', 'Update available') }}
+            >{{
+              release.available
+                ? t('发现新版本', 'Update available')
+                : t('没有可用更新', 'No update available')
+            }}
             · {{ release.tag }} · {{ release.prerelease ? t('预发行版', 'Pre-release') : t('正式版', 'Stable') }}</strong
           >
-          <div v-if="updating" class="update-progress" role="status">
-            <span>{{ progressText }}</span>
-            <progress :value="progress ? Math.min(100, progress) : undefined" max="100" :aria-label="progressText" />
+          <div v-if="updating" class="update-progress" role="status" :data-phase="updatePhase">
+            <span :key="updatePhase">{{ progressText }}</span>
+            <div class="update-track" :style="{ '--percent': Math.min(100, progress) + '%' }">
+              <progress :value="progress ? Math.min(100, progress) : undefined" max="100" :aria-label="progressText" />
+            </div>
           </div>
           <p v-else-if="portableSaved" role="status">{{ t('便携版已保存。请从托盘退出 Clash Bee，再解压覆盖原目录，保留 data 文件夹。', 'Portable ZIP saved. Quit Clash Bee from the tray, then extract over the old folder. Keep the data folder.') }}</p>
           <p v-else-if="updateError" class="alert" role="alert">{{ updateError }}</p>
@@ -338,8 +344,8 @@ async function submit() {
           <p>
             {{
               t(
-                '仅覆盖相同 ID 的订阅，保留其余订阅。恢复后不会自动连接。',
-                'Only matching profile IDs are replaced. Other profiles are kept. The proxy stays off.',
+                '仅覆盖相同 ID 的订阅，保留其余订阅。恢复后不会自动启动内核。',
+                'Only matching profile IDs are replaced. Other profiles are kept. The core stays stopped.',
               )
             }}
           </p>
@@ -350,7 +356,7 @@ async function submit() {
               }}</b>
             </li>
           </ul>
-          <p v-if="traffic.on" class="alert">{{ t('请先关闭 Clash Bee 代理再恢复备份') }}</p>
+          <p v-if="traffic.on" class="alert">{{ t('请先在运行概览中停止内核，再恢复备份') }}</p>
         </div>
       </template>
       <p v-if="error" class="alert" role="alert">{{ error }}</p>
@@ -399,6 +405,38 @@ p {
 .update-progress progress::-webkit-progress-value {
   border-radius: inherit;
   background: linear-gradient(90deg, var(--brand), #43acff);
+}
+/* 保留原生进度语义和未确定进度样式。验签只使用满条流光，不延迟真实状态切换。 */
+@media (prefers-reduced-motion: no-preference) {
+  .update-progress span { animation: phase-enter .18s ease-out; }
+  .update-track {
+    position: relative;
+    background: var(--line);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .update-track::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--percent);
+    background: linear-gradient(90deg, var(--brand), #43acff);
+    border-radius: inherit;
+  }
+  [data-phase='download'] .update-track::before { transition: width .17s linear; }
+  .update-track progress[value] { opacity: 0; }
+  [data-phase='verify'] .update-track::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, transparent 32%, #ffffff99, transparent 68%);
+    animation: verify-sweep .8s ease-in-out infinite alternate;
+  }
+}
+@keyframes phase-enter { from { opacity: .35; transform: translateY(2px); } }
+@keyframes verify-sweep {
+  from { transform: translateX(-65%); }
+  to { transform: translateX(65%); }
 }
 dialog {
   width: 485px;

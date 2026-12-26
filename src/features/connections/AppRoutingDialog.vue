@@ -31,8 +31,8 @@ watch(saved, (route) => { draft.value = route?.policy ?? '' }, { immediate: true
 
 /** 显示所有已观察的出口，策略名不能代替当前实际出口。 */
 const observed = computed(() => props.app.historyRows ?? props.rows.filter((row) => row.app.id === props.app.id))
-const connectionCount = computed(() => observed.value.reduce((sum, row) => sum + (row.connections ?? 1), 0))
-const exits = computed(() => [...new Set(observed.value.map((row) => row.item.chains?.[0]).filter(Boolean))]
+const connectionCount = computed(() => props.app.observed?.count ?? observed.value.reduce((sum, row) => sum + (row.connections ?? 1), 0))
+const exits = computed(() => [...new Set(props.app.observed?.exits ?? observed.value.map((row) => row.item.chains?.[0]).filter(Boolean))]
   .map((name) => policyLabel(name!)).join('、') || '—')
 
 /** 重新选择时保留暂时没有连接的已确认进程，跟随规则则整组清除。 */
@@ -114,9 +114,12 @@ function submit() {
           <span v-for="target in targets" :key="target" :title="target">{{ file(target) }}</span>
         </div>
         <div class="routes">
-          <div><span>{{ app.historyRows ? t('历史出口', 'Historical route') : t('当前出口', 'Current route') }}</span><b :title="exits">{{ exits }}</b></div>
-          <ArrowRight :size="16" />
-          <div><span>{{ t('新连接', 'New connections') }}</span><b :title="policyLabel(draft)">{{ policyLabel(draft) }}</b></div>
+          <div><span>{{ app.observed ? t('近 5 分钟出口', 'Last 5 min') : app.historyRows ? t('历史出口', 'Historical route') : t('当前出口', 'Current route') }}</span><b :title="exits">{{ exits }}</b></div>
+          <Transition name="route-arrow"><ArrowRight :key="draft" :size="16" /></Transition>
+          <div>
+            <span>{{ t('新连接', 'New connections') }}</span>
+            <Transition name="route-preview"><b :key="draft" :title="policyLabel(draft)">{{ policyLabel(draft) }}</b></Transition>
+          </div>
         </div>
         <small v-if="app.historyRows">
           {{ t('当前订阅', 'Current profile') }} · {{ store.profile?.name }}<br />
@@ -135,7 +138,7 @@ function submit() {
               <Server v-else :size="15" />
               <span>{{ policyLabel(policy) }}</span>
               <small v-if="policy === (saved?.policy ?? '')">{{ t('当前', 'Current') }}</small>
-              <Check v-if="draft === policy" :size="15" />
+              <Transition name="route-check"><Check v-if="draft === policy" :size="15" /></Transition>
             </button>
           </div>
         </template>
@@ -240,6 +243,16 @@ small, .routes span { font-size: 12px; color: var(--quiet); }
 .routes svg { color: var(--quiet); margin-inline: 8px; }
 .routes b { margin-top: 3px; }
 .routes div:last-child b, p button { color: var(--brand); }
+/* 预览只跟随草稿，实时出口刷新时不重播。旧内容立即退出，避免占用两份宽度。 */
+.routes .route-arrow-leave-active, .routes .route-preview-leave-active, .options .route-check-leave-active { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .route-arrow-enter-active { animation: route-arrow .23s ease-out; }
+  .route-preview-enter-active { animation: route-preview .23s ease-out; }
+  .route-check-enter-active { animation: route-check .23s ease-out; }
+}
+@keyframes route-arrow { 45% { transform: translateX(4px); color: var(--brand); } }
+@keyframes route-preview { from { opacity: 0; transform: translateX(8px); } }
+@keyframes route-check { from { transform: scale(.5); } 65% { transform: scale(1.15); } }
 h3 { margin-bottom: 9px; font-size: 13px; font-weight: 600; }
 .options {
   display: grid;

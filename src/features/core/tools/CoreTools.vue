@@ -111,12 +111,12 @@ function open() {
     >
       <div v-if="!traffic.on" class="tools-offline">
         <span><Power :size="24" /></span>
-        <h3>{{ t('代理尚未启动', 'Proxy is off') }}</h3>
+        <h3>{{ t('内核尚未启动', 'Core not running') }}</h3>
         <p>
           {{
             t(
-              '请先在概览页开启 Clash Bee 代理，再使用内核工具。',
-              'Start the Clash Bee proxy on the Overview page to use core tools.',
+              '请先在运行概览中启动内核，再使用内核工具。',
+              'Start the core in Overview to use core tools.',
             )
           }}
         </p>

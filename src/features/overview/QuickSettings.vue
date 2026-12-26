@@ -10,14 +10,15 @@ import SettingSegments from '@/features/overrides/SettingSegments.vue'
 const store = useSubscriptionStore()
 const traffic = useTraffic()
 const changing = ref<'systemProxy' | 'tun'>()
-const blocked = computed(() => !!changing.value || store.busy || traffic.pending)
+// 刷新订阅时仍能关闭系统代理，TUN 变更继续与订阅配置串行。
+const blocked = computed(() => !!changing.value || (store.busy && !store.updating) || traffic.pending)
 // 连接中只展示本实例的实际接管结果，不把其他代理程序的开启状态当作 Clash Bee 的状态。
 const system = computed(() => (traffic.on ? traffic.live?.systemProxy : store.config.get('systemProxy')))
 const tun = computed(() => (traffic.on ? store.runtime?.tun : store.read('tun') === true))
 
 /** 用户明确开启电源后才接管网络。切换期间等待原生层确认，失败由设置仓库回退。 */
 async function change(key: 'systemProxy' | 'tun', enabled: boolean) {
-  if (blocked.value) return
+  if (blocked.value || (key === 'tun' && store.busy)) return
   changing.value = key
   try {
     if (key === 'systemProxy') await store.config.set(key, enabled)
@@ -30,7 +31,7 @@ async function change(key: 'systemProxy' | 'tun', enabled: boolean) {
 /** 断开时显示下一次启动配置，读取运行状态失败时避免显示虚假的开启状态。 */
 function hint(key: 'systemProxy' | 'tun', value: boolean | null | undefined) {
   if (changing.value === key) return t('正在切换…', 'Switching…')
-  if (!traffic.on) return t('启动后生效', 'On start')
+  if (!traffic.on) return t('内核启动后生效', 'On core start')
   if (value == null) return t('状态未知', 'Unknown')
   if (key === 'systemProxy' && !value && store.config.get('systemProxy')) return t('未接管', 'Not in use')
   return ''
@@ -74,17 +75,19 @@ function hint(key: 'systemProxy' | 'tun', value: boolean | null | undefined) {
         <Switch
           id="tun"
           :aria-label="t('TUN 模式')"
+          :aria-describedby="traffic.tunWarning ? 'tun-stop-hint' : undefined"
           :title="
-            t(
+            traffic.tunWarning || t(
               '通过虚拟网卡转发流量，可能与其他 VPN 冲突',
               'Route traffic through a virtual adapter. Other VPNs may conflict.',
             )
           "
           :model-value="tun === true"
-          :disabled="blocked || tun == null"
+          :disabled="blocked || store.busy || tun == null"
           @update:model-value="change('tun', $event)"
         />
       </label>
+      <small v-if="traffic.tunWarning" id="tun-stop-hint">{{ traffic.tunWarning }}</small>
     </div>
     <div class="mode-box">
       <div class="modelabel">
@@ -104,6 +107,43 @@ function hint(key: 'systemProxy' | 'tun', value: boolean | null | undefined) {
   </section>
 </template>
 <style scoped>
+#tun-stop-hint {
+  color: var(--body);
+  font-size: 12px;
+}
+/* 仅首页的三段模式开关滑动，设置页仍使用原来的通用选项。 */
+@media (prefers-reduced-motion: no-preference) {
+  .fast :deep([data-slot=switch]), .fast :deep([data-slot=switch-thumb]) {
+    transition-duration: .33s;
+  }
+  .mode-box :deep(.segments) {
+    position: relative;
+    isolation: isolate;
+  }
+  .mode-box :deep(.segments:has([aria-pressed=true])::before) {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 4px auto 4px 4px;
+    /* 减去两侧各 4px 内边距和两处 2px 间隙。 */
+    width: calc((100% - 12px) / 3);
+    border-radius: 8px;
+    background: var(--ocean-blue);
+    box-shadow: 0 2px 6px #164fc22b;
+    transition: translate .39s cubic-bezier(.2,.8,.25,1);
+  }
+  .mode-box :deep(.segments:has(button:nth-child(2)[aria-pressed=true])::before) {
+    translate: calc(100% + 2px);
+  }
+  .mode-box :deep(.segments:has(button:nth-child(3)[aria-pressed=true])::before) {
+    translate: calc(200% + 4px);
+  }
+  .mode-box :deep(.segments button[aria-pressed=true]) {
+    background: transparent;
+    box-shadow: none;
+    transition: color .28s;
+  }
+}
 .fast label small {
   margin-left: auto;
   margin-right: 10px;

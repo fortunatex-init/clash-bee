@@ -85,7 +85,29 @@ function locate(direction: number) {
     const delta = mark.getBoundingClientRect().left - container.getBoundingClientRect().left
     if (delta < 70 || delta + mark.clientWidth > container.clientWidth)
       container.scrollLeft += delta - 90
+    // 输入和切换预览只更新命中位置，主动跳转时才收拢高亮。
+    if (direction && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+      highlight(container, mark)
   })
+}
+
+/** 仅覆盖可见代码区域，不复制 YAML 文本。虚拟行销毁时光带也随之移除。 */
+function highlight(container: HTMLElement, mark: HTMLElement) {
+  const row = mark.closest('.pv-line')
+  const light = row?.querySelector<HTMLElement>('.match-light')
+  const number = row?.querySelector('span')
+  if (!light || !number) return
+  const target = mark.getBoundingClientRect()
+  const gutter = number.getBoundingClientRect().right
+  const left = container.getBoundingClientRect().left
+  const width = Math.max(1, container.clientWidth - (gutter - left))
+  const focus = `translateX(${container.scrollLeft + target.left - left}px) scaleX(${target.width})`
+  light.getAnimations().forEach(animation => animation.cancel())
+  light.animate([
+    { opacity: .16, transform: `translateX(${container.scrollLeft + gutter - left}px) scaleX(${width})` },
+    { opacity: .3, transform: focus, offset: .8 },
+    { opacity: 0, transform: focus },
+  ], { duration: 380, easing: 'ease-out' })
 }
 
 /** 对话框中的 Ctrl/Cmd+F 使用当前预览全文搜索。 */
@@ -164,6 +186,7 @@ watch(
               }}<mark>{{ line.text.slice(line.pos, line.pos + needle.length) }}</mark
               >{{ line.text.slice(line.pos + needle.length) }}</code
             >
+            <i v-if="line.active" class="match-light" aria-hidden="true"></i>
           </div>
         </div>
       </div>
@@ -292,7 +315,18 @@ watch(
   color: var(--positive);
 }
 .pv-line.active {
+  position: relative;
   box-shadow: inset 0 0 0 1px var(--brand);
+}
+.match-light {
+  position: absolute;
+  left: 0;
+  width: 1px;
+  inset-block: 0;
+  background: var(--brand);
+  transform-origin: left;
+  opacity: 0;
+  pointer-events: none;
 }
 .pv-line mark {
   color: #472e06;

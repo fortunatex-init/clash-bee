@@ -10,7 +10,7 @@ pub(crate) use brands::icon_names;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::Version;
+pub(crate) use windows::{Version, window_owner};
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) mod linux;
 #[cfg(any(test, target_os = "macos"))]
@@ -46,7 +46,7 @@ pub(crate) fn file<'a>(process: &'a str, path: &'a str) -> &'a str {
 pub(crate) const CORE_DNS: &str = "core:dns";
 
 /// 内核端口可能是数字或字符串。缺失和 0 都表示没有客户端源端口。
-fn source_port(port: &Value) -> Option<u16> {
+pub(super) fn source_port(port: &Value) -> Option<u16> {
     match port {
         Value::Null => None,
         Value::String(s) if s.is_empty() => None,
@@ -91,6 +91,20 @@ fn runtime(key: &str) -> bool {
             | "pythonw"
             | "python3"
             | "dotnet"
+    )
+}
+
+/// 日志没有路径和父进程，只有独立应用的明确别名可直接判定。共享运行时不能猜测宿主。
+pub(super) fn log_owner(process: &str) -> Option<String> {
+    let key = stem(process).to_lowercase();
+    if key.is_empty() || runtime(&key) || process.contains(['/', '\\']) {
+        return None;
+    }
+    Some(
+        brand(&key)
+            .map(branded)
+            .unwrap_or_else(|| opaque("process", process, process))
+            .key,
     )
 }
 impl Probe<'_> {

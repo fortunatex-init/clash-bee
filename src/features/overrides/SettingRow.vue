@@ -56,6 +56,8 @@ const pinLabel = computed(
       : t('固定当前值', 'Keep this value')),
 )
 const currentFlag = computed(() => props.value === true)
+// 基础项会先乐观更新，保存期间沿用上一次确认的来源，回滚时不触发动效。
+const originLocal = computed<boolean>(previous => props.busy ? previous ?? props.local : props.local)
 const sensitive = computed(() =>
   props.field.mask
     ? !revealed.value
@@ -133,11 +135,11 @@ function pin() {
         <b :title="field.path">{{ field.label }}</b>
         <LoaderCircle v-if="busy" class="spinning" :size="14" />
       </div>
-      <div class="origin" :class="{ changed: local }">
-        <Settings2 v-if="local" :size="13" /><Cloud v-else :size="13" />
-        <span>{{ local ? t('本地设置') : (field.inherit ?? t('跟随订阅')) }}</span>
-        <span v-if="!field.inherit && (local || cloud == null)" class="cloud-value"
-          >· {{ local ? t('订阅值', 'Profile') + ' ' : '' }}{{ summary(cloud) }}</span
+      <div class="origin" :class="{ changed: originLocal }">
+        <span class="origin-icon" aria-hidden="true"><Cloud :size="13" /><Settings2 :size="13" /></span>
+        <span>{{ originLocal ? t('本地设置') : (field.inherit ?? t('跟随订阅')) }}</span>
+        <span v-if="!field.inherit && (originLocal || cloud == null)" class="cloud-value"
+          >· {{ originLocal ? t('订阅值', 'Profile') + ' ' : '' }}{{ summary(cloud) }}</span
         >
       </div>
       <p class="runtime" v-if="actual !== null && actual !== value">
@@ -214,26 +216,28 @@ function pin() {
           <component :is="revealed ? EyeOff : Eye" :size="15" />
         </button>
         <small v-if="field.unit">{{ field.unit }}</small>
-        <template v-if="editing">
-          <button
-            type="submit"
-            class="iconbtn apply"
-            :disabled="blocked"
-            :title="t('保存', 'Save')"
-            :aria-label="t('保存', 'Save') + ' ' + field.label"
-          >
-            <Check :size="16" />
-          </button>
-          <button
-            type="button"
-            class="iconbtn"
-            :disabled="blocked"
-            @click="resetDraft"
-            :aria-label="t('取消', 'Cancel')"
-          >
-            <X :size="15" />
-          </button>
-        </template>
+        <Transition name="delay-edit" :css="field.path.startsWith('delay.')" @before-leave="el => el.setAttribute('inert', '')">
+          <span v-if="editing" class="edit-actions">
+            <button
+              type="submit"
+              class="iconbtn apply"
+              :disabled="blocked"
+              :title="t('保存', 'Save')"
+              :aria-label="t('保存', 'Save') + ' ' + field.label"
+            >
+              <Check :size="16" />
+            </button>
+            <button
+              type="button"
+              class="iconbtn"
+              :disabled="blocked"
+              @click="resetDraft"
+              :aria-label="t('取消', 'Cancel')"
+            >
+              <X :size="15" />
+            </button>
+          </span>
+        </Transition>
       </form>
       <button
         v-else
@@ -320,6 +324,17 @@ form,
   margin-top: 3px;
   flex-wrap: wrap;
 }
+.origin-icon { display: grid; }
+.origin-icon svg { grid-area: 1 / 1; }
+.changed .origin-icon svg:first-child,
+.origin:not(.changed) .origin-icon svg:last-child {
+  opacity: 0;
+  transform: scale(.4) rotate(-35deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .origin { transition: color .24s ease; }
+  .origin-icon svg { transition: transform .24s ease, opacity .2s ease; }
+}
 .changed,
 .field-title svg,
 .runtime,
@@ -370,6 +385,22 @@ form,
   color: var(--brand);
   background: var(--tint);
 }
+.edit-actions { display: contents; }
+/* 测速行的两颗 30px 按钮共用 5px 间距，其余表单保留原始布局。 */
+@media (prefers-reduced-motion: no-preference) {
+  .delay-edit-enter-active, .delay-edit-leave-active {
+    display: flex;
+    flex: none;
+    gap: inherit;
+    width: 65px;
+    overflow: hidden;
+    transition: width .2s ease, opacity .16s ease;
+  }
+  .delay-edit-enter-from, .delay-edit-leave-to { width: 0; opacity: 0; }
+  .delay-edit-enter-active button { animation: delay-action .15s ease-out backwards; }
+  .delay-edit-enter-active button + button { animation-delay: .05s; }
+}
+@keyframes delay-action { from { opacity: 0; transform: translateX(8px); } }
 .edit-list {
   font-size: 13px;
   font-weight: 550;

@@ -6,6 +6,7 @@ import { useNotice } from '@/composables/useNotice'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import type { ProxyGroup } from '@/types/subscription'
 import { testTargets } from './catalog'
+import { useDelayCache } from './useDelayCache'
 import { globalSelectionKey } from './regions'
 
 /** 批量测速只停止尚未提交的批次，当前批次由内核正常完成。 */
@@ -17,7 +18,7 @@ interface Progress {
   stopping: boolean
 }
 
-/** 组内按批测试，合并重复引用。不同组的检测地址或集合可能不同，结果按组分开。 */
+/** 组内按批测试，合并重复引用。不同组中同来源、同目标的节点共享最近一次结果。 */
 export const useDelay = defineStore('nodeDelay', () => {
   const store = useSubscriptionStore()
   const { notify } = useNotice()
@@ -42,9 +43,11 @@ export const useDelay = defineStore('nodeDelay', () => {
   function restricted(name: string) {
     return (globalMode.value || !store.groups.length) && !!store.runtime && !store.globalChoices?.has(name)
   }
-  const delays = reactive(new Map<string, Map<string, number | null>>())
+  const cache = useDelayCache(client, t)
   const pending = reactive(new Map<string, string>())
   const progress = ref<Progress>()
+  // 一次测速批次只触发一次详情刷新，不把运行快照轮询当成新记录。
+  const qualityRevision = ref(0)
   const targets = computed(() => testTargets(groups.value, store.nodeMap))
   let generation = 0
 
@@ -55,19 +58,28 @@ export const useDelay = defineStore('nodeDelay', () => {
     return selected && group.proxies.includes(selected) ? selected : null
   }
 
-  /** 当前组的手测记录优先。无手测时可显示内核汇报的最近一次真实探测。 */
-  function delay(group: string, name: string) {
-    const measured = delays.get(group)?.get(name)
-    if (measured !== undefined) return measured
-    const node = store.nodeMap.get(name)
-    if (node?.alive === false) return null
-    return node?.delay && node.delay > 0 ? node.delay : undefined
+  /** 记录该代理组的手动选择，不改动其他组，也不强制开启系统代理。 */
+  async function choose(group: ProxyGroup, member: string) {
+    if (group.type !== 'select' || store.busy || restricted(member) || chosen(group) === member) return
+    if (!store.profile || !group.proxies.includes(member)) return
+    const id = store.profile.id
+    if (!(await store.chooseNode(group.name, member)) || store.profile?.id !== id) return
+    if (store.runtime && store.selected(group.name) !== member) {
+      notify(
+        t(
+          '内核尚未确认该选择，请查看当前选中项。',
+          'The core has not confirmed this choice. Check the current selection.',
+        ),
+      )
+      return
+    }
+    notify(globalMode.value ? t('已保存全局节点', 'Global proxy saved.') : t('已保存该组的选择'))
+    return true
   }
 
   /** 切换订阅、更新集合或销毁仓库时停止发起新批次，丢弃旧进程稍后返回的结果。 */
   function clear() {
     generation++
-    delays.clear()
     pending.clear()
     progress.value = undefined
   }
@@ -76,7 +88,9 @@ export const useDelay = defineStore('nodeDelay', () => {
   const membership = computed(() =>
     JSON.stringify([
       store.runningNodes?.providers,
+      store.runningNodes?.additional,
       store.runningNodes?.nodes?.map((n) => [n.name, n.provider, n.protocol]),
+      groups.value.map(g => [g.name, g.proxies]),
     ]),
   )
   watch(
@@ -89,14 +103,24 @@ export const useDelay = defineStore('nodeDelay', () => {
       () => store.delaySettings.timeout,
       () => store.delaySettings.batchSize,
     ],
-    clear,
-    { flush: 'sync' },
+    () => {
+      clear()
+      cache.load(store.profile?.id, Object.fromEntries(groups.value.map(g => [g.name, g.proxies])), store.runningNodes)
+    },
+    { flush: 'sync', immediate: true },
   )
+  watch(() => store.panelVisible, visible => { if (visible) cache.refresh() })
   onScopeDispose(clear)
 
   /** 用户取消后不再提交新请求，已经完成的数据可以继续用于本组排序。 */
   function stop() {
     if (progress.value?.canStop) progress.value.stopping = true
+  }
+
+  /** 测速与查询使用同一组标识，虚拟的「全部节点」没有真实分组。 */
+  function measurementGroup(group: string) {
+    return group === globalSelectionKey || store.profile?.groups.some((g) => g.name === group)
+      ? group : undefined
   }
 
   /** 全局视图保留虚拟标识，跟随显式 GLOBAL 测速配置，仍允许测试未列入 GLOBAL 的动态节点。 */
@@ -108,38 +132,36 @@ export const useDelay = defineStore('nodeDelay', () => {
     const run = generation
     const size = store.delaySettings.batchSize ?? 16
     const batchSize = Number.isSafeInteger(size) && size > 0 ? size : 16
-    const realGroup =
-      group === globalSelectionKey || store.profile.groups.some((g) => g.name === group)
-        ? group
-        : undefined
+    const realGroup = measurementGroup(group)
     const job = all
       ? reactive<Progress>({ group, done: 0, total: names.length, canStop: false, stopping: false })
       : undefined
     if (job) progress.value = job
     try {
+      // 尚在恢复时先锁住本次请求，避免连续点击重复发起或旧样本覆盖重测。
+      if (!job) names.forEach(name => pending.set(name, group))
+      await cache.ready()
+      if (generation !== run) return
       for (let i = 0; i < names.length; i += batchSize) {
         if (generation !== run || job?.stopping) break
         const batch = names.slice(i, i + batchSize)
         if (job) job.canStop = i + batch.length < names.length
         batch.forEach((name) => pending.set(name, group))
-        const result = await client<(number | null)[]>({
+        const result = await client<{ tested: number; values: (number | null)[] }>({
           action: 'delay',
           id,
           names: batch,
           group: realGroup,
+          scopes: batch.map(name => cache.scope(group, name)),
         })
         if (generation !== run) return
-        if (!delays.has(group)) delays.set(group, new Map())
-        const current = delays.get(group)!
-        batch.forEach((name, index) => {
-          const value = result[index]
-          current.set(name, typeof value === 'number' && value > 0 ? value : null)
-          pending.delete(name)
-        })
+        qualityRevision.value++
+        cache.save(group, batch, result.tested, result.values)
+        batch.forEach(name => pending.delete(name))
         if (job) job.done += batch.length
       }
       if (job && generation === run) {
-        const available = names.slice(0, job.done).filter((n) => delay(group, n) != null).length
+        const available = names.slice(0, job.done).filter((n) => cache.delay(group, n) != null).length
         notify(
           job.stopping
             ? t(
@@ -166,6 +188,8 @@ export const useDelay = defineStore('nodeDelay', () => {
   }
 
   return {
-    groups, globalMode, directMode, chosen, restricted, targets, delay, pending, progress, measure, stop,
+    measurementGroup, qualityRevision,
+    groups, globalMode, directMode, chosen, choose, restricted, targets,
+    delay: cache.delay, details: cache.details, pending, progress, measure, stop,
   }
 })

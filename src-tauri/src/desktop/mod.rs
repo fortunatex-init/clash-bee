@@ -1,4 +1,8 @@
 //! 桌面集成只在 Tauri 主进程中初始化。浏览器调试桥、Windows 服务和独立测速不加载插件。
+pub(crate) mod panel;
+#[cfg(all(test, windows, debug_assertions))]
+mod panel_test;
+pub(crate) mod probe;
 mod tray;
 
 use crate::config;
@@ -19,8 +23,11 @@ use tauri_plugin_global_shortcut::{GlobalShortcut, Shortcut, ShortcutState};
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Action {
     Window,
+    Panel,
     Power,
     System,
+    Tun,
+    Nodes,
 }
 
 /// 只给系统登录项传入此标记，手动启动时始终显示主窗口。
@@ -36,6 +43,9 @@ pub(crate) struct Preferences {
     autostart: bool,
     /// 仅在系统登录启动时隐藏主窗口，与关闭按钮行为相互独立。
     silent_autostart: bool,
+    /// 托盘图标仅保存样式或缩放后的图片，原图路径留在系统文件选择器内。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tray_icons: Option<tray::Icons>,
     shortcuts: BTreeMap<Action, String>,
 }
 
@@ -46,6 +56,7 @@ impl Default for Preferences {
             close_to_tray: true,
             autostart: false,
             silent_autostart: false,
+            tray_icons: None,
             shortcuts: BTreeMap::new(),
         }
     }
@@ -65,6 +76,7 @@ pub(crate) enum Change {
     CloseToTray { enabled: bool },
     Autostart { enabled: bool },
     SilentAutostart { enabled: bool },
+    TrayIcons { icons: tray::Icons },
     Shortcut { action: Action, accelerator: String },
 }
 
@@ -77,6 +89,7 @@ pub(crate) struct View {
     autostart: Option<bool>,
     /// 只有托盘可用时才展示为静默启动。
     silent_autostart: bool,
+    tray_icons: tray::Icons,
     shortcuts_available: bool,
     /// 当前插件在 Linux 只接入 X11，XWayland 下不应承诺对所有应用生效。
     x11_only: bool,
@@ -91,6 +104,8 @@ struct Desktop {
     tray: Option<tray::Tray>,
     close: AtomicBool,
     paused: AtomicBool,
+    /// 辅助窗口只读主窗口同步的外观，不重新加载用户配置。
+    probe: probe::Preferences,
     registered: Mutex<BTreeMap<Action, Shortcut>>,
 }
 
@@ -123,7 +138,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let mut registered = BTreeMap::new();
     let mut tray = None;
     if !isolated {
-        tray = tray::Tray::install(handle).ok();
+        tray = tray::Tray::install(handle, prefs.tray_icons.clone().unwrap_or_default()).ok();
         // 单一平台能力不可用时，其余功能和主窗口仍然可用。
         let _ = handle.plugin(
             tauri_plugin_autostart::Builder::new()
@@ -154,6 +169,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         tray,
         close: AtomicBool::new(prefs.close_to_tray),
         paused: AtomicBool::new(!accepted),
+        probe: Default::default(),
         registered: Mutex::new(registered),
     });
     tray::listen(handle);
@@ -195,6 +211,7 @@ fn view(app: &AppHandle, prefs: Preferences, active: &BTreeMap<Action, Shortcut>
             .try_state::<AutoLaunchManager>()
             .and_then(|m| m.is_enabled().ok()),
         silent_autostart: tray && prefs.silent_autostart,
+        tray_icons: prefs.tray_icons.unwrap_or_default(),
         shortcuts_available: app.try_state::<GlobalShortcut<Wry>>().is_some(),
         x11_only: cfg!(target_os = "linux"),
         shortcuts: prefs.shortcuts,
@@ -253,6 +270,13 @@ fn set_silent_autostart(
     save(prefs)
 }
 
+/// 按系统插件解析后的按键比较，修饰键顺序或别名不同也能定位到原操作。
+fn shortcut_owner(prefs: &Preferences, action: Action, key: Shortcut) -> Option<Action> {
+    prefs.shortcuts.iter().find_map(|(&owner, text)| {
+        (owner != action && text.parse::<Shortcut>().ok() == Some(key)).then_some(owner)
+    })
+}
+
 /// 先尝试新组合，再解除旧组合，避免按键冲突时丢掉原来的绑定。空值表示清除。
 fn set_shortcut(
     app: &AppHandle,
@@ -272,12 +296,17 @@ fn set_shortcut(
         let key = accelerator
             .parse::<Shortcut>()
             .map_err(|_| "invalidShortcut")?;
-        if prefs
-            .shortcuts
-            .iter()
-            .any(|(a, text)| *a != action && text.parse::<Shortcut>().ok() == Some(key))
-        {
-            return Err("duplicate".into());
+        if let Some(owner) = shortcut_owner(prefs, action, key) {
+            // 保存时重新检查磁盘偏好，防止录制期间其他操作改变绑定。
+            return Err(match owner {
+                Action::Window => "duplicate:window",
+                Action::Panel => "duplicate:panel",
+                Action::Power => "duplicate:power",
+                Action::System => "duplicate:system",
+                Action::Tun => "duplicate:tun",
+                Action::Nodes => "duplicate:nodes",
+            }
+            .into());
         }
         prefs.shortcuts.insert(action, accelerator);
         Some(key)
@@ -332,6 +361,15 @@ async fn access(app: AppHandle, change: Option<Change>) -> Result<View, String> 
             Some(Change::SilentAutostart { enabled }) => {
                 set_silent_autostart(&app, &mut prefs, enabled)?;
             }
+            Some(Change::TrayIcons { icons }) => {
+                let previous = prefs.tray_icons.clone().unwrap_or_default();
+                tray::apply_icons(&app, icons.clone())?;
+                prefs.tray_icons = Some(icons);
+                if let Err(message) = save(&prefs) {
+                    tray::apply_icons(&app, previous)?;
+                    return Err(message);
+                }
+            }
             Some(Change::Shortcut {
                 action,
                 accelerator,
@@ -385,9 +423,16 @@ pub(crate) async fn desktop_update(app: AppHandle, change: Change) -> Result<Vie
 
 /// 托盘语言、连接提示及快捷键录制状态跟随主窗口。
 #[tauri::command]
-pub(crate) fn desktop_status(app: AppHandle, status: tray::Status) {
+pub(crate) fn desktop_status(
+    app: AppHandle,
+    status: tray::Status,
+    panel: Option<serde_json::Value>,
+) {
     if accepted(&app) {
         tray::sync(&app, status);
+        if let Some(snapshot) = panel {
+            panel::publish(&app, snapshot);
+        }
     }
 }
 
@@ -425,6 +470,44 @@ fn reopen_hidden_window() {
     assert!(window.is_visible().unwrap());
     assert_eq!(app.webview_windows().len(), 1);
     window.destroy().unwrap();
+}
+
+/// 新安装和旧版配置都不补绑新动作，手动设置后保留已有组合并参与冲突检测。
+#[test]
+fn new_shortcuts_are_opt_in() {
+    assert!(Preferences::default().shortcuts.is_empty());
+    let old = serde_json::json!({
+        "window":"Ctrl+F1", "power":"Ctrl+F2", "system":"Ctrl+F3"
+    });
+    let mut prefs: Preferences =
+        serde_json::from_value(serde_json::json!({"shortcuts": old})).unwrap();
+    assert_eq!(serde_json::to_value(&prefs.shortcuts).unwrap(), old);
+    for (action, name, key) in [
+        (Action::Panel, "panel", "Ctrl+F4"),
+        (Action::Tun, "tun", "Ctrl+F5"),
+        (Action::Nodes, "nodes", "Ctrl+F6"),
+    ] {
+        assert!(!prefs.shortcuts.contains_key(&action));
+        assert_eq!(serde_json::to_value(action).unwrap(), name);
+        prefs.shortcuts.insert(action, key.into());
+        assert!(shortcut_owner(&prefs, Action::Window, key.parse().unwrap()) == Some(action));
+    }
+    let yaml = serde_yaml_ng::to_string(&prefs).unwrap();
+    let restored: Preferences = serde_yaml_ng::from_str(&yaml).unwrap();
+    assert!(restored.shortcuts == prefs.shortcuts);
+}
+
+/// 修改自己的组合不冲突，其他操作使用同一组合时返回具体占用者。
+#[test]
+fn shortcut_conflict_identifies_the_other_action() {
+    let mut prefs = Preferences::default();
+    prefs
+        .shortcuts
+        .insert(Action::Window, "Alt+Control+H".into());
+    let key = "Ctrl+Alt+KeyH".parse::<Shortcut>().unwrap();
+    assert!(shortcut_owner(&prefs, Action::Window, key).is_none());
+    assert!(shortcut_owner(&prefs, Action::Power, key) == Some(Action::Window));
+    assert!(shortcut_owner(&prefs, Action::System, "Alt+KeyH".parse().unwrap()).is_none());
 }
 
 /// 只允许带登录项标记且托盘可用的静默启动隐藏主窗口，关闭到托盘开关不参与判断。

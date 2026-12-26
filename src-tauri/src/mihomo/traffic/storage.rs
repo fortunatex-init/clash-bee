@@ -48,6 +48,15 @@ fn schema(db: &Connection) -> rusqlite::Result<()> {
         kind TEXT NOT NULL, key TEXT NOT NULL, legacy_bytes INTEGER NOT NULL, name TEXT NOT NULL, process TEXT NOT NULL,
         upload INTEGER NOT NULL DEFAULT 0, download INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(hour,kind,key)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS node_quality(
+          seq INTEGER PRIMARY KEY, profile BLOB NOT NULL, node BLOB NOT NULL,
+          target BLOB NOT NULL, host TEXT NOT NULL, tested INTEGER NOT NULL, delay INTEGER);
+        CREATE INDEX IF NOT EXISTS quality_lookup ON node_quality(profile,node,tested,seq);
+        CREATE INDEX IF NOT EXISTS quality_expiry ON node_quality(tested);
+        CREATE TABLE IF NOT EXISTS node_delay(
+          profile BLOB NOT NULL, scope BLOB NOT NULL, tested INTEGER NOT NULL, delay INTEGER,
+          PRIMARY KEY(profile,scope)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS delay_expiry ON node_delay(tested);
         CREATE TABLE IF NOT EXISTS app_icons(
         app_id TEXT PRIMARY KEY, icon BLOB NOT NULL, updated_at INTEGER NOT NULL,
         priority INTEGER NOT NULL, fingerprint TEXT NOT NULL) WITHOUT ROWID;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import RetentionDialog from '@/components/RetentionDialog.vue'
-import { computed } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import {
   Cpu,
   Monitor,
@@ -22,6 +22,7 @@ import ListPager from '@/components/ListPager.vue'
 import '@/features/core/tools/tools.css'
 
 const traffic = useTraffic()
+const liveDot = ref<HTMLElement>()
 const {
   source,
   query,
@@ -56,8 +57,25 @@ const filtered = computed(() => !!(query.value.trim() || date.value || level.val
 const status = computed(() => {
   if (!current.value) return paused.value ? t('已暂停显示', 'Paused') : t('历史记录', 'History')
   if (source.value === 'core' && traffic.coreState === 'failed') return t('内核异常', 'Core error')
-  return offline.value ? t('内核未运行', 'Core offline') : t('实时更新', 'Live')
+  return offline.value ? t('内核未运行', 'Core not running') : t('实时更新', 'Live')
 })
+/** 只标出暂停期间新增的前几行，普通轮询、搜索和翻页不重播。 */
+async function toggleDisplay() {
+  const snapshot = await toggle()
+  if (snapshot === undefined || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  await nextTick()
+  if (!current.value || !list.value) return
+  const records = list.value.querySelectorAll('.record')
+  rows.value.slice(0, 5).forEach((row, i) => {
+    if (row.id > snapshot) records[i]?.animate([
+      { translate: '0 -4px', opacity: .25 }, { translate: '0 0', opacity: 1 },
+    ], { duration: 240, delay: i * 36, fill: 'backwards', easing: 'ease-out' })
+  })
+  if (liveDot.value?.classList.contains('live')) liveDot.value.animate([
+    { boxShadow: '0 0 0 0 var(--green)' }, { boxShadow: '0 0 0 7px transparent' },
+  ], { duration: 460, easing: 'ease-out' })
+}
+
 /** 仅翻译日志级别，消息和字段按内核返回内容显示。 */
 function severity(value: string) {
   switch (value) {
@@ -140,7 +158,7 @@ function severity(value: string) {
             ? t('仅暂停显示，后台继续记录', 'Pause the view while logging continues')
             : t('返回最新记录', 'Show latest logs')
         "
-        @click="toggle"
+        @click="toggleDisplay"
       >
         <component :is="current ? Pause : Play" :size="14" />{{
           current ? t('暂停', 'Pause') : paused ? t('继续', 'Resume') : t('最新', 'Latest')
@@ -173,7 +191,7 @@ function severity(value: string) {
             {{ t('试试其他日期、级别或关键词。', 'Try another date, level or keyword.') }}
           </p>
           <p v-else-if="offline">
-            {{ t('启动代理后，内核日志会在这里显示。', 'Start the proxy to collect core logs.') }}
+            {{ t('启动内核后，将在这里显示运行日志。', 'Start the core to see its logs here.') }}
           </p>
         </template>
       </div>
@@ -181,13 +199,15 @@ function severity(value: string) {
         <time>{{ eventTime(entry.at) }}</time>
         <span class="severity" :data-level="entry.level">{{ severity(entry.level) }}</span>
         <div class="log-content">
-          {{ entry.message }}<code v-if="structured && entry.fields">{{ entry.fields }}</code>
+          {{ entry.message }}<Transition v-if="entry.fields" name="bee-fold">
+            <div v-if="structured"><div><code>{{ entry.fields }}</code></div></div>
+          </Transition>
         </div>
       </div>
     </div>
     <footer>
       <div class="state">
-        <span :class="['dot', { live: current && !offline && !error && !head?.failed }]"></span
+        <span ref="liveDot" :class="['dot', { live: current && !offline && !error && !head?.failed }]"></span
         >{{ status }}
       </div>
       <ListPager
@@ -413,6 +433,8 @@ time {
   background: var(--subtle);
 }
 .log-content {
+  /* 过渡只响应已有记录的格式切换，新增记录随正文直接显示。 */
+  --fold-time: .18s;
   color: var(--body);
   overflow-wrap: anywhere;
   white-space: pre-wrap;

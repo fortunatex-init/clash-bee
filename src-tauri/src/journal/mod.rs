@@ -212,16 +212,24 @@ impl Journal {
         })
     }
 
-    /// 使用同一个时钟分别清理连接和日志。两份数据库互不依赖。
+    /// 使用同一个时钟分别清理各类历史，任一清理失败不阻塞其余任务。
     fn prune(&self, now: i64) -> Result<()> {
         use crate::config::HistoryScope;
         let result = self.prune_scope(now, HistoryScope::Connection);
+        let quality = self.prune_scope(now, HistoryScope::NodeQuality);
         self.prune_scope(now, HistoryScope::Log)?;
-        result
+        result.and(quality)
     }
 
     /// 手动设置只清理当前页面的归档，不访问其他数据库。
     fn prune_scope(&self, now: i64, scope: crate::config::HistoryScope) -> Result<()> {
+        if matches!(scope, crate::config::HistoryScope::NodeQuality) {
+            let hours = crate::config::quality_hours(&self.settings)?;
+            return crate::mihomo::traffic::quality::prune(
+                self.path.parent().ok_or(STORAGE)?,
+                now / 1000 - hours * 3_600_000,
+            );
+        }
         let (connections, logs) = crate::config::history_hours(&self.settings)?;
         if matches!(scope, crate::config::HistoryScope::Connection) {
             return history::prune(
@@ -503,11 +511,22 @@ impl Request {
                         json!({"file":name,"text":String::from_utf8(bytes).map_err(|_|EXPORT)?,"snapshot":page["snapshot"],"before":items.last().map(|r|r.id),"more":page["more"]}),
                     );
                 }
-                let Some(path) = rfd::FileDialog::new()
+                #[cfg(target_os = "linux")]
+                let path = {
+                    use crate::config::Language;
+                    let language = if filter.english {
+                        Language::En
+                    } else {
+                        Language::Zh
+                    };
+                    crate::platform::SaveDialog::Logs.choose(name, &language)?
+                };
+                #[cfg(not(target_os = "linux"))]
+                let path = rfd::FileDialog::new()
                     .add_filter("Log", &["log", "txt"])
                     .set_file_name(name)
-                    .save_file()
-                else {
+                    .save_file();
+                let Some(path) = path else {
                     return Ok(Value::Bool(false));
                 };
                 db.save(&filter, &path)?;

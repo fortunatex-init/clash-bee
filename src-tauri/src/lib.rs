@@ -46,17 +46,23 @@ impl Command {
 /// 用户未确认即退出时，不能把上次连接状态改写成断开。
 static FIRST_LOAD: AtomicBool = AtomicBool::new(true);
 
-/// 只在桌面进程首次成功载入配置时提供恢复和更新检查指令。
+/// 只在桌面进程首次成功载入配置时指定启动页、恢复连接和检查更新。
 fn mark_startup(snapshot: &mut serde_json::Value, first_load: &AtomicBool) {
     if !first_load.swap(false, Ordering::Relaxed) {
         return;
+    }
+    if let Some(page) = snapshot["settings"]["startupPage"].get("page") {
+        snapshot["openPage"] = page.clone();
     }
     if !(cfg!(debug_assertions) && std::env::var_os("CLASH_BEE_TEST_DIR").is_some())
         && snapshot["settings"]["autoCheckUpdates"] != false
     {
         snapshot["checkUpdates"] = true.into();
     }
-    if snapshot["settings"]["lastConnected"] == true {
+    // 旧配置沿用启动恢复行为，只有上次确实在线且用户未关闭恢复时才尝试重连。
+    if snapshot["settings"]["lastConnected"] == true
+        && snapshot["settings"]["restoreConnectionOnStartup"] != false
+    {
         snapshot["restoreConnection"] = true.into();
     }
 }
@@ -77,42 +83,86 @@ async fn client(app: tauri::AppHandle, request: Command) -> Result<serde_json::V
     Ok(result)
 }
 
-/// 开发桥用标准输入逐行传 JSON，命令行不出现订阅数据。共享进程便于验证内核生命周期。
+/// 开发桥单独处理带序号的下载任务，普通命令及无序号的调试请求仍顺序执行。
 #[cfg(debug_assertions)]
 fn development_session() {
-    use std::io::{BufRead, Write};
-    let mut output = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-        let result = serde_json::from_str::<Command>(&line)
-            .map_err(|_| "请求格式不正确".to_string())
-            .and_then(|request| match request {
-                Command::History(req) => req.execute(true),
-                Command::Config(config::Request::Backup { password }) => {
-                    config::backup::export(password, true)
+    use std::io::BufRead;
+    std::thread::scope(|scope| {
+        let (send, jobs) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            for (id, command) in jobs {
+                if development_reply(Some(id), Ok(command)).is_err() {
+                    break;
                 }
-                Command::Config(config::Request::ExportYaml { .. }) => {
-                    Err("请使用浏览器下载本地副本".into())
+            }
+        });
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let (id, body) = line
+                .split_once('\t')
+                .and_then(|(id, body)| Some((Some(id.parse::<u64>().ok()?), body)))
+                .unwrap_or((None, &line));
+            let command =
+                serde_json::from_str::<Command>(body).map_err(|_| "请求格式不正确".to_string());
+            match (id, command) {
+                // 竞技场请求耗时较长，开发桥要能同时处理停止、状态轮询和普通操作。
+                (Some(id), Ok(cmd @ Command::Core(mihomo::Operation::ArenaTest { .. }))) => {
+                    scope.spawn(move || {
+                        let _ = development_reply(Some(id), Ok(cmd));
+                    });
                 }
-                Command::Core(
-                    mihomo::Operation::ServiceInstall
-                    | mihomo::Operation::ServiceRestart
-                    | mihomo::Operation::ServiceUninstall,
-                ) => Err("请在桌面客户端管理系统服务".into()),
-                other => other.execute(),
-            });
-        let response = match result {
-            Ok(data) => serde_json::json!({"data":data}),
-            Err(error) => serde_json::json!({"error":error}),
-        };
-        if writeln!(output, "{response}")
-            .and_then(|_| output.flush())
-            .is_err()
-        {
-            break;
+                (
+                    Some(id),
+                    Ok(
+                        cmd @ Command::Config(
+                            config::Request::Import { .. } | config::Request::Refresh { .. },
+                        ),
+                    ),
+                ) => {
+                    if send.send((id, cmd)).is_err() {
+                        break;
+                    }
+                }
+                (id, result) => {
+                    if development_reply(id, result).is_err() {
+                        break;
+                    }
+                }
+            }
         }
-    }
+    });
     mihomo::shutdown();
     journal::shutdown();
+}
+
+/// 只在完整应答写出时锁定标准输出，避免慢请求阻塞其他回复或两行交错。
+#[cfg(debug_assertions)]
+fn development_reply(id: Option<u64>, command: Result<Command, String>) -> std::io::Result<()> {
+    use std::io::Write;
+    let result = command.and_then(|request| match request {
+        Command::History(req) => req.execute(true),
+        Command::Config(config::Request::Backup { password }) => {
+            config::backup::export(password, true)
+        }
+        Command::Config(config::Request::ExportYaml { .. }) => {
+            Err("请使用浏览器下载本地副本".into())
+        }
+        Command::Core(
+            mihomo::Operation::ServiceInstall
+            | mihomo::Operation::ServiceRestart
+            | mihomo::Operation::ServiceUninstall,
+        ) => Err("请在桌面客户端管理系统服务".into()),
+        other => other.execute(),
+    });
+    let response = match result {
+        Ok(data) => serde_json::json!({"data":data}),
+        Err(error) => serde_json::json!({"error":error}),
+    };
+    let mut output = std::io::stdout().lock();
+    if let Some(id) = id {
+        write!(output, "{id}\t")?;
+    }
+    writeln!(output, "{response}")?;
+    output.flush()
 }
 
 /// 独立服务只接受 SCM 启动参数，禁止初始化客户端、桌面插件或用户配置。
@@ -153,7 +203,10 @@ pub fn run_desktop(context: impl FnOnce() -> tauri::Context<tauri::Wry>) {
             desktop::desktop_notice,
             desktop::desktop_preferences,
             desktop::desktop_update,
-            desktop::desktop_status
+            desktop::desktop_status,
+            desktop::panel::panel_action,
+            desktop::probe::open_probe,
+            desktop::probe::probe_action
         ])
         .build(context)
         .expect("Clash Bee 窗口启动失败")
@@ -177,21 +230,40 @@ fn shutdown_desktop() {
     journal::shutdown();
 }
 
-/// 旧开关不触发连接，恢复指令只在本次进程首次加载时产生，后续重载保持原状。
+/// 缺省开启恢复，显式关闭或上次离线时不连接，后续重载也不能补发恢复指令。
 #[test]
 fn restore_once_per_desktop_launch() {
-    for online in [false, true] {
-        let first = AtomicBool::new(true);
-        let snapshot =
-            serde_json::json!({"settings":{"connectionEnabled":true, "lastConnected":online}});
-        let mut initial = snapshot.clone();
-        mark_startup(&mut initial, &first);
-        assert_eq!(initial["restoreConnection"] == true, online);
-        let mut reload = serde_json::json!({"settings":{"lastConnected":true}});
-        mark_startup(&mut reload, &first);
-        assert!(reload.get("checkUpdates").is_none());
-        assert!(reload.get("restoreConnection").is_none());
+    for enabled in [None, Some(true), Some(false)] {
+        for online in [false, true] {
+            let first = AtomicBool::new(true);
+            let mut initial =
+                serde_json::json!({"settings":{"connectionEnabled":true, "lastConnected":online}});
+            if let Some(value) = enabled {
+                initial["settings"]["restoreConnectionOnStartup"] = value.into();
+            }
+            mark_startup(&mut initial, &first);
+            assert_eq!(
+                initial["restoreConnection"] == true,
+                online && enabled.unwrap_or(true)
+            );
+            let mut reload = serde_json::json!({"settings":{"lastConnected":true}});
+            mark_startup(&mut reload, &first);
+            assert!(reload.get("checkUpdates").is_none());
+            assert!(reload.get("restoreConnection").is_none());
+        }
     }
+}
+
+/// 刷新窗口或恢复备份时不可再次跳转。
+#[test]
+fn open_page_only_on_first_load() {
+    let first = AtomicBool::new(true);
+    let mut snapshot = serde_json::json!({"settings":{"startupPage":{"page":"logs"}}});
+    let mut reload = snapshot.clone();
+    mark_startup(&mut snapshot, &first);
+    assert_eq!(snapshot["openPage"], "logs");
+    mark_startup(&mut reload, &first);
+    assert!(reload.get("openPage").is_none());
 }
 
 /// 旧配置没有开关时默认检查，关闭后首次载入也不能产生自动检查指令。

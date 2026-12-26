@@ -118,8 +118,8 @@ onMounted(() => modal.value?.showModal())
           routeProviders.length
             ? t('选择当前订阅中的 IP 网段规则集合。', 'Choose IP CIDR rule providers from this profile.')
             : t(
-                '暂无可用集合。请先在「分流规则 → 编辑 → 规则集合」中添加 ipcidr 集合。',
-                'Add an ipcidr provider in Rules → Edit → Providers first.',
+                '暂无可用集合。请先在「分流规则 → 规则集合」中添加 ipcidr 集合。',
+                'Add an ipcidr provider in Rules → Providers first.',
               )
         }}
       </p>

@@ -1,14 +1,32 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
-import { Check, ChevronRight, Keyboard, LoaderCircle, Power, SlidersHorizontal, X } from '@lucide/vue'
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { Check, ChevronDown, ChevronRight, Keyboard, LoaderCircle, Power, SlidersHorizontal, X } from '@lucide/vue'
+import { pages, type PageName } from '@/app/router'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { t } from '@/lib/i18n'
+import MaintenanceSettings from '@/features/maintenance/MaintenanceSettings.vue'
 import { desktop, integrationError, recording } from './desktop'
-import type { DesktopAction as Action, DesktopChange, DesktopView } from '@/types/globalConfig'
+import TrayIconSettings from './TrayIconSettings.vue'
+import { desktopActions as actions, type DesktopAction as Action, type DesktopChange, type DesktopView } from '@/types/globalConfig'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 
 const { config } = useSubscriptionStore()
+
+/** 选择记忆模式时当前页就是应用设置，后续由主窗口跟随导航更新。 */
+const startupPage = computed<PageName | 'last'>({
+  get() {
+    const startup = config.get('startupPage')
+    return startup.remember ? 'last' : startup.page
+  },
+  set(value) {
+    void config.set('startupPage', {
+      page: value === 'last' ? 'overrides' : value,
+      remember: value === 'last',
+    })
+  },
+})
 
 const view = ref<DesktopView>()
 const pending = ref(false)
@@ -31,13 +49,67 @@ const silentHint = computed(() => {
   if (!view.value.autostart) return t('开启自启动后可用', 'Enable launch at login first')
   return t('自启动时仅显示托盘图标', 'Show only the tray icon at login')
 })
-const actions: Action[] = ['window', 'power', 'system']
 const labels = computed(() => ({
   window: t('显示或隐藏主窗口', 'Show or hide main window'),
-  power: t('启动或停止本机代理', 'Start or stop local proxy'),
+  panel: t('打开托盘快捷面板', 'Open the tray quick panel'),
+  power: t('启动或停止内核', 'Start or stop the core'),
   system: t('切换系统代理', 'Toggle system proxy'),
+  tun: t('切换 TUN 模式', 'Toggle TUN mode'),
+  nodes: t('打开代理节点页', 'Open the Proxies page'),
 }))
+
+/** 对齐旧配置中的常见修饰键别名和顺序，主键仍区分数字区与主键盘。 */
+function shortcutKey(value: string) {
+  const parts = value.toLowerCase().split('+').map(part => part.trim())
+  const key = parts.pop()?.replace(/^(?:key|digit)(?=[a-z0-9]$)/, '')
+  const modifiers = parts.map(part => {
+    if (part === 'control') return 'ctrl'
+    if (part === 'command' || part === 'cmd') return 'super'
+    if (/^cmdorctrl$|^commandorcontrol$/.test(part))
+      return /Mac/i.test(navigator.platform) ? 'super' : 'ctrl'
+    return part
+  })
+  return [...modifiers.sort(), key].join('+')
+}
+
+/** 冲突名称复用录制行标题，切换语言后同步更新。 */
+function conflictText(owner: Action) {
+  const label = labels.value[owner]
+  return t(`该快捷键已被「${label}」占用。`, `Already assigned to “${label}”.`)
+}
+
+/** 页内快捷键只在特定界面生效，提示可能受影响的功能，不改变全局快捷键的保存规则。 */
+function localShortcut(key: string) {
+  switch (key) {
+    case 'ctrl+f':
+    case 'super+f':
+      return t('配置预览搜索', 'Find in configuration preview')
+    case 'alt+arrowup':
+      return t('上移规则', 'Move rule up')
+    case 'alt+arrowdown':
+      return t('下移规则', 'Move rule down')
+    case 'shift+f10':
+      return t('节点和订阅的右键菜单', 'Node and profile context menus')
+  }
+}
+
+/** 优先提示已保存的全局绑定，重复录入自己的快捷键可正常确认。 */
+const conflict = computed(() => {
+  if (!recording.value || !draft.value) return
+  const candidate = shortcutKey(draft.value)
+  const owner = actions.find(action => action !== recording.value &&
+    shortcutKey(view.value?.shortcuts[action] ?? '') === candidate)
+  if (owner) return { blocking: true, text: conflictText(owner) }
+  const local = localShortcut(candidate)
+  if (local) return {
+    blocking: false,
+    text: t(`「${local}」也使用此快捷键。`, `Also used by “${local}”.`),
+  }
+})
+
 const message = computed(() => {
+  const owner = actions.find(action => error.value === 'duplicate:' + action)
+  if (owner) return conflictText(owner)
   switch (error.value) {
     case 'read':
       return t('无法读取桌面设置', 'Could not load desktop settings.')
@@ -86,6 +158,7 @@ function capture(event: KeyboardEvent, action: Action) {
   }
   if (event.repeat || ['Control', 'Alt', 'Meta', 'Shift'].includes(event.key)) return
   if (!event.code || event.code === 'Unidentified') {
+    draft.value = ''
     error.value = 'invalidShortcut'
     return
   }
@@ -115,6 +188,20 @@ function display(value?: string) {
     })
     .join(' + ')
 }
+
+// 键盘输入和系统快捷键回调都写入草稿。只对当前录入行反馈，保存和取消不重播。
+watch(draft, value => {
+  if (!value || !recording.value || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const active = shortcutDialog.value?.querySelector('.capture.active')
+  if (conflict.value) {
+    active?.closest('.key-row')?.animate([0, -4, 4, -2, 2, 0].map(x => ({ translate: x + 'px' })), 260)
+  } else {
+    active?.querySelectorAll('.key-part').forEach((part, i) => {
+      part.animate([{ translate: '0 -2px' }, { translate: '0 3px' }, { translate: '0 0' }],
+        { duration: 180, delay: i * 45, easing: 'ease-out' })
+    })
+  }
+}, { flush: 'post' })
 
 /** 读取失败可重试。操作失败后回读系统状态，避免把未注册的组合显示为已生效。 */
 async function update(change?: DesktopChange) {
@@ -172,11 +259,29 @@ function leaveRow(event: FocusEvent, action: Action) {
   if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) cancel()
 }
 
-onMounted(() => {
+let stopRecording: UnlistenFn | undefined
+let disposed = false
+onMounted(async () => {
   void update()
   window.addEventListener('blur', cancel)
+  if (!desktop) return
+  try {
+    // 全局组合可能只有系统回调而没有 DOM 按键事件，使用原绑定还原此次输入。
+    const stop = await listen<Action>('desktop-recorded', ({ payload }) => {
+      const accelerator = view.value?.shortcuts[payload]
+      if (!accelerator || !recording.value || pending.value || !dialogOpen.value) return
+      draft.value = accelerator
+      error.value = ''
+    }, { target: 'main' })
+    if (disposed) stop()
+    else stopRecording = stop
+  } catch {
+    integrationError.value = true
+  }
 })
 onScopeDispose(() => {
+  disposed = true
+  stopRecording?.()
   cancel()
   window.removeEventListener('blur', cancel)
 })
@@ -213,6 +318,7 @@ onScopeDispose(() => {
         {{ t('设置', 'Configure') }}<ChevronRight :size="15" />
       </Button>
     </div>
+    <MaintenanceSettings />
   </section>
   <section class="panel settings-group" aria-labelledby="startup-title">
     <h2 id="startup-title" class="settings-heading">
@@ -249,10 +355,31 @@ onScopeDispose(() => {
     </div>
     <div class="pref-row">
       <div>
+        <label for="restore-connection">{{ t('启动时恢复上次连接', 'Restore connection on startup') }}</label>
+        <small>{{ t('上次退出时已连接才会自动重连', 'Reconnect only if connected on exit') }}</small>
+      </div>
+      <Switch
+        id="restore-connection"
+        :model-value="config.get('restoreConnectionOnStartup')"
+        @update:model-value="config.set('restoreConnectionOnStartup', $event)"
+      />
+    </div>
+    <div class="pref-row">
+      <label for="startup-page">{{ t('启动后打开的页面', 'Page on startup') }}</label>
+      <div class="pref-picker">
+        <select id="startup-page" v-model="startupPage">
+          <option v-for="page in pages" :key="page.name" :value="page.name">{{ t(page.meta.title) }}</option>
+          <option value="last">{{ t('上次浏览的页面', 'Last visited page') }}</option>
+        </select>
+        <ChevronDown :size="16" aria-hidden="true" />
+      </div>
+    </div>
+    <div class="pref-row">
+      <div>
         <label for="desktop-tray">{{ t('关闭时最小化到托盘', 'Minimize to tray on close') }}</label>
         <small v-if="!desktop">{{ t('仅桌面端可用', 'Desktop only') }}</small>
         <small v-else-if="view && !view.tray">{{ t('系统托盘不可用', 'Tray unavailable') }}</small>
-        <small v-else>{{ t('可从托盘菜单退出', 'Quit from the tray menu') }}</small>
+        <small v-else>{{ t('右键点击托盘图标，从快捷面板退出', 'Right-click the tray icon to quit from the quick panel') }}</small>
       </div>
       <Switch
         id="desktop-tray"
@@ -261,6 +388,7 @@ onScopeDispose(() => {
         @update:model-value="update({ kind: 'closeToTray', enabled: $event })"
       />
     </div>
+    <TrayIconSettings :view="view" :pending="pending" @saved="view = $event" />
   </section>
   <dialog
     ref="shortcutDialog"
@@ -290,7 +418,8 @@ onScopeDispose(() => {
       >
         <div>
           <span>{{ labels[action] }}</span>
-          <small v-if="recording === action">{{
+          <small v-if="recording === action && conflict" class="warning" role="alert">{{ conflict.text }}</small>
+          <small v-else-if="recording === action">{{
             t('按下组合键，Esc 取消', 'Press a shortcut, Esc to cancel')
           }}</small>
           <small v-else-if="view?.conflicts.includes(action)" class="warning">{{
@@ -302,13 +431,16 @@ onScopeDispose(() => {
           class="capture"
           :class="{ active: recording === action }"
           :disabled="pending || !view?.shortcutsAvailable"
-          :aria-label="labels[action] + ' · ' + display(view?.shortcuts[action])"
+          :aria-label="labels[action] + ' · ' + display(recording === action ? draft : view?.shortcuts[action])"
           @click="begin(action, $event)"
           @keydown="capture($event, action)"
         >
-          <template v-if="recording === action">{{
-            draft ? display(draft) : t('等待按键…', 'Press keys…')
-          }}</template>
+          <span v-if="recording === action && draft">
+            <template v-for="(key, i) in display(draft).split(' + ')" :key="i">
+              <template v-if="i">{{ ' + ' }}</template><span class="key-part">{{ key }}</span>
+            </template>
+          </span>
+          <template v-else-if="recording === action">{{ t('等待按键…', 'Press keys…') }}</template>
           <template v-else>{{ display(view?.shortcuts[action]) }}</template>
         </button>
         <template v-if="recording === action">
@@ -317,7 +449,7 @@ onScopeDispose(() => {
             class="icon accept"
             :aria-label="t('保存', 'Save')"
             :title="t('保存', 'Save')"
-            :disabled="pending || !draft"
+            :disabled="pending || !draft || conflict?.blocking"
             @mousedown.prevent
             @click="update({ kind: 'shortcut', action, accelerator: draft })"
           >
@@ -457,6 +589,7 @@ dialog > p.warning {
   overflow-wrap: anywhere;
   color: var(--body);
 }
+.key-part { display: inline-block; }
 .capture.active,
 .capture:hover:not(:disabled) {
   border-color: var(--brand);

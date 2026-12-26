@@ -229,39 +229,106 @@ fn linux_listeners(pid: u32) -> io::Result<Listeners> {
     Ok(out)
 }
 
-/// macOS 自带 lsof，限定为指定子进程并禁用主机名和服务名解析。
+/// 只按 PID 查询。附加 -i 时，关闭最后一个套接字也会让 lsof 以失败状态退出，
+/// 无法区分“进程可读但未监听”和“进程不存在或无权读取”。
 #[cfg(target_os = "macos")]
 fn mac_listeners(pid: u32) -> io::Result<Listeners> {
     let output = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-i", "-FftPnT", "-Ts"])
+        .args(["-nP", "-p", &pid.to_string(), "-F0ftPnT", "-Ts"])
         .output()?;
     if !output.status.success() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    parse_mac_listeners(pid, &output.stdout)
+}
+
+/// -F0 用 NUL 分隔字段，记录末尾另有换行。普通文件名中的换行不能伪造监听记录。
+#[cfg(any(target_os = "macos", test))]
+fn parse_mac_listeners(pid: u32, bytes: &[u8]) -> io::Result<Listeners> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut records = text.split("\0\n");
+    if records.next() != Some(format!("p{pid}").as_str()) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let mut out = Listeners::default();
-    for entry in String::from_utf8_lossy(&output.stdout).split("\nf").skip(1) {
-        let tcp = entry.lines().any(|s| s == "PTCP");
+    let mut readable = false;
+    for entry in records.filter(|entry| !entry.is_empty()) {
+        if !entry.starts_with('f') {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let fields = || entry.split('\0');
+        let Some(kind) = fields().find_map(|s| s.strip_prefix('t')) else {
+            continue;
+        };
+        if kind == "ERR" || kind == "unknown" {
+            continue;
+        }
+        readable = true;
+        if !matches!(kind, "IPv4" | "IPv6") {
+            continue;
+        }
+        let tcp = fields().any(|s| s == "PTCP");
         if !(if tcp {
-            entry.lines().any(|s| s == "TST=LISTEN")
+            fields().any(|s| s == "TST=LISTEN")
         } else {
-            entry.lines().any(|s| s == "PUDP")
+            fields().any(|s| s == "PUDP")
         }) {
             continue;
         }
-        let Some(local) = entry.lines().find_map(|s| s.strip_prefix('n')) else {
+        let Some(local) = fields().find_map(|s| s.strip_prefix('n')) else {
             continue;
         };
-        let wildcard = if entry.lines().any(|s| s == "tIPv6") {
-            "[::]"
-        } else {
-            "0.0.0.0"
-        };
+        let wildcard = if kind == "IPv6" { "[::]" } else { "0.0.0.0" };
         if let Ok(addr) = local.replace('*', wildcard).parse() {
             let sockets = if tcp { &mut out.tcp } else { &mut out.udp };
             sockets.insert(addr);
         }
     }
+    if !readable {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     Ok(out)
+}
+
+/// 用只等待标准输入的子进程验证真实 lsof 命令。测试进程本身可能还有并行用例打开的端口。
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_process_without_network_files_has_no_listeners() {
+    let mut child = std::process::Command::new("/bin/cat")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let snapshot = listeners(child.id());
+    // wait 会先关闭标准输入，让 cat 正常退出，再断言以免遗留子进程。
+    assert!(child.wait().unwrap().success());
+    let empty = snapshot.unwrap();
+    assert!(empty.tcp.is_empty() && empty.udp.is_empty());
+}
+
+/// 进程仍可读取时，最后一个监听关闭应返回空快照。无进程或无权限仍然不能下结论。
+#[test]
+fn mac_snapshot_distinguishes_empty_from_unavailable() {
+    let empty = parse_mac_listeners(42, b"p42\0\nfcwd\0tDIR\0n/tmp\0\n").unwrap();
+    assert!(empty.tcp.is_empty() && empty.udp.is_empty());
+    assert!(parse_mac_listeners(42, b"").is_err());
+    assert!(parse_mac_listeners(42, b"p42\0\n").is_err());
+    assert!(parse_mac_listeners(42, b"p42\0\nfNOFD\0tERR\0\n").is_err());
+    assert!(parse_mac_listeners(42, b"p43\0\nfcwd\0tDIR\0\n").is_err());
+}
+
+/// 混合快照只提取监听 TCP 和绑定 UDP，不把文件名或已建连的 TCP 算作监听。
+#[test]
+fn mac_snapshot_filters_non_listeners() {
+    let rows = b"p42\0\nf1\0tREG\0n/tmp/a\nf7\ntIPv4\nPTCP\nn*:4000\nTST=LISTEN\0\n\
+                 f2\0tIPv4\0PTCP\0n127.0.0.1:4001\0TST=LISTEN\0\n\
+                 f3\0tIPv4\0PTCP\0n127.0.0.1:4002\0TST=ESTABLISHED\0\n\
+                 f4\0tIPv6\0PUDP\0n*:4003\0\n";
+    let snapshot = parse_mac_listeners(42, rows).unwrap();
+    assert_eq!(
+        snapshot.tcp,
+        HashSet::from(["127.0.0.1:4001".parse().unwrap()])
+    );
+    assert_eq!(snapshot.udp, HashSet::from(["[::]:4003".parse().unwrap()]));
 }
 
 /// 每次查询只返回一个子进程的监听快照，不保存连接明细。

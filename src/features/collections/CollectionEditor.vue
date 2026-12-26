@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { defineAsyncComponent, ref, watch } from 'vue'
 import { PencilLine } from '@lucide/vue'
 import { t } from '@/lib/i18n'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
-import CollectionWorkspace from './CollectionWorkspace.vue'
 import './collections.css'
 
-const props = defineProps<{ rules?: boolean }>()
+// 节点页保留弹窗入口，规则页直接使用工作区。
+const CollectionWorkspace = defineAsyncComponent(() => import('./CollectionWorkspace.vue'))
+
 const store = useSubscriptionStore()
 const dialog = ref<HTMLDialogElement>()
 const workspace = ref<InstanceType<typeof CollectionWorkspace>>()
@@ -31,23 +32,17 @@ watch(() => store.profile?.id, close)
   <button
     type="button"
     class="collection-launch"
-    :title="
-      rules
-        ? t('分流规则、规则集合与子规则', 'Rules, rule providers and sub-rules')
-        : t('节点、策略组与代理集合', 'Proxies, groups and proxy providers')
-    "
-    :aria-label="
-      props.rules ? t('编辑分流规则', 'Edit rules') : t('编辑节点与策略组', 'Edit proxies and groups')
-    "
+    :title="t('节点、策略组与代理集合', 'Proxies, groups and proxy providers')"
+    :aria-label="t('编辑节点与策略组', 'Edit proxies and groups')"
     @click="open"
   >
     <PencilLine :size="15" />{{ t('编辑', 'Edit') }}
   </button>
   <dialog
     ref="dialog"
-    class="collection-dialog"
+    class="collection-dialog ce-host"
     aria-labelledby="collection-title"
-    @cancel.prevent="workspace?.requestClose()"
+    @cancel.prevent="workspace ? workspace.requestClose() : close()"
     @close="profileId = ''"
   >
     <CollectionWorkspace
@@ -55,7 +50,6 @@ watch(() => store.profile?.id, close)
       ref="workspace"
       :id="profileId"
       :name="store.profile.name"
-      :rules="props.rules"
       @close="close"
     />
   </dialog>

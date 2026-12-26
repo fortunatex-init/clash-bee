@@ -4,11 +4,15 @@ inputs:
   profile:
     description: Cargo target directory (debug or release)
     required: true
+  restore-inputs:
+    description: Restore shared downloads only once when using two profiles in one job
+    default: 'true'
 runs:
   using: composite
   steps:
     # 缓存依赖归档和已固定摘要的构建输入，仍由 Cargo 和 build.rs 校验。
     - uses: actions/cache@v5
+      if: inputs.restore-inputs == 'true'
       with:
         path: |
           ~/.cargo/registry/cache

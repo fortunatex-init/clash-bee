@@ -11,6 +11,8 @@ export interface RoutingApp {
   targets: string[]
   /** 仅历史入口固定当次筛选的应用汇总，避免展示实时出口。 */
   historyRows?: Row[]
+  /** 探针按最近五分钟聚合，不将历史出口冒充当前实时连接。 */
+  observed?: { count: number; exits: string[] }
 }
 
 /** 实时与历史仅修改当前订阅的应用规则，共用冲突校验、保存与撤销。 */

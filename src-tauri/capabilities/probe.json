@@ -1,0 +1,7 @@
+{
+  "identifier": "probe",
+  "description": "本地探针不持有通用客户端、配置和内核控制权限",
+  "local": true,
+  "windows": ["probe"],
+  "permissions": ["allow-probe-action", "core:window:allow-start-dragging", "core:window:allow-close"]
+}

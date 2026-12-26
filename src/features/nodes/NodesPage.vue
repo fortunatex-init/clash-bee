@@ -1,35 +1,48 @@
 <script setup lang="ts">
 import { count, locale, t } from '@/lib/i18n'
-import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onScopeDispose, ref, watch } from 'vue'
 import {
   Check,
+  ChartNoAxesCombined,
+  Trophy,
   ChevronDown,
   Route,
   Globe2,
   ArrowRightLeft,
   Cloud,
   Settings2,
-  Gauge,
+  Zap,
   LocateFixed,
   Timer,
   ArrowDownAZ,
   ListOrdered,
   LoaderCircle,
   EyeOff,
-  Square,
+  Star,
+  SquarePen,
 } from '@lucide/vue'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
 import SettingSegments from '@/features/overrides/SettingSegments.vue'
 import SearchPanel from '@/components/SearchPanel.vue'
 import CollectionEditor from '@/features/collections/CollectionEditor.vue'
 import type { ProxyGroup, NodeSort } from '@/types/subscription'
-import { useNotice } from '@/composables/useNotice'
 import { storeToRefs } from 'pinia'
-import { describeNode } from './regions'
+import { nodeTitle, useNodeSearch } from './useNodeSearch'
 import { describeGroup } from './groupIcon'
 import GroupIcon from './GroupIcon.vue'
+import GroupMember from './GroupMember.vue'
+import GroupDelayButton from './GroupDelayButton.vue'
 import { useDelay } from './useDelay'
-import { builtins } from './catalog'
+import { splitFavorites } from './catalog'
+import { animateFilter } from './nodeMotion'
+import NodeFavorite from './NodeFavorite.vue'
+import NodeNoteDialog from './NodeNoteDialog.vue'
+
+// 用户打开时才加载曲线和统计逻辑，保持节点列表首屏轻量。
+const NodeQualityDialog = defineAsyncComponent(() => import('./NodeQualityDialog.vue'))
+// 竞技场是节点页内的临时视图，返回时保留搜索、排序和展开状态。
+const NodeArena = defineAsyncComponent(() => import('./NodeArena.vue'))
+const arena = ref(false)
 
 // 固定分段顺序，每组独立选择，切换时不影响展开或选中状态。
 const sortOptions = [
@@ -38,17 +51,14 @@ const sortOptions = [
   { id: 'name', label: '名称顺序', icon: ArrowDownAZ },
 ] as const satisfies readonly { id: NodeSort; label: string; icon: typeof Timer }[]
 const store = useSubscriptionStore()
-const { notify } = useNotice()
-const query = ref('')
 const expanded = ref(new Set<string>())
 // 各组独立决定是否隐藏测速失败的节点。默认显示，避免未操作时列表突然变少。
 const hideFailed = ref(new Set<string>())
-const keyword = computed(() => query.value.trim().toLowerCase())
-// 同一节点可能被多个组引用，只按原始名称识别一次，选择时仍使用未修改的名称。
-const identities = computed(
-  () => new Map(store.nodes.map((node) => [node.name, describeNode(node.name)])),
-)
+// 过滤条件只在本页生效，收藏本身则在同一订阅的所有组共享。
+const onlyFavorites = ref(new Set<string>())
+const favorites = computed(() => new Set([...store.favorites].filter(name => store.nodeMap.has(name))))
 // 名称作为唯一标识，组标题、被引用的组和选择摘要共用同一套展示数据。
+const groupIndex = computed(() => new Map(groups.value.map(group => [group.name, group])))
 const byName = computed(
   () =>
     new Map(
@@ -70,7 +80,73 @@ const groupLabels: Record<string, string> = {
 // 离开节点页后停止提交新的测速批次，保留已完成的测量结果。
 const controls = useDelay()
 const { groups, globalMode, directMode, targets, pending, progress } = storeToRefs(controls)
-const { delay, measure, stop, chosen, restricted } = controls
+const { delay, measure, stop, chosen, choose, restricted } = controls
+const { query, keyword, identities, kind, matchesGroup, matchesMember } = useNodeSearch(
+  () => store.nodes, () => groups.value, store.nodeNote,
+)
+const quality = ref<{ group: string; name: string }>()
+const qualityGroup = computed(() => groups.value.find((g) => g.name === quality.value?.group))
+const menu = ref<HTMLElement>()
+const groupList = ref<HTMLElement>()
+const context = ref<{ group: string; name: string }>()
+const editing = ref<string>()
+
+/** 右键只提供实际节点的操作，不触发切换或测速。 */
+async function openMenu(event: MouseEvent | KeyboardEvent, group: string, name: string) {
+  if (!store.nodeMap.has(name) || !menu.value) return
+  event.preventDefault()
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const mouse = event instanceof MouseEvent && event.clientX > 0
+  const x = mouse ? event.clientX : rect.left
+  const y = mouse ? event.clientY : rect.bottom
+  context.value = { group, name }
+  const panel = menu.value
+  await nextTick()
+  if (!panel.isConnected) return
+  panel.showPopover()
+  panel.style.left = Math.max(8, Math.min(x, window.innerWidth - panel.offsetWidth - 8)) + 'px'
+  panel.style.top = Math.max(8, Math.min(y, window.innerHeight - panel.offsetHeight - 8)) + 'px'
+  panel.querySelector('button')?.focus()
+}
+
+/** 菜单关闭后再弹出编辑器，动态目录变化时不编辑已消失的节点。 */
+function editNote(name: string) {
+  menu.value?.hidePopover()
+  if (store.nodeMap.has(name)) editing.value = name
+}
+
+/** 保存成功后仅让同名卡片的两行文字淡入，保留星标、选中态与测速结果。 */
+async function showSavedNote(name: string) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  await nextTick()
+  const cards = groupList.value?.querySelectorAll('.node-card:not([inert])[data-node="' + CSS.escape(name) + '"]')
+  cards?.forEach(card => {
+    card.querySelectorAll('.member > span > :is(b, small)').forEach((line, i) => {
+      line.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 260, delay: i * 60, fill: 'backwards', easing: 'ease-out' })
+    })
+  })
+}
+
+/** 卡片和组标题均通过完整原名查看备注，未设置时保留原提示。 */
+function titleFor(name: string) {
+  return nodeTitle(name, identities.value.get(name)?.annotation)
+}
+
+/** 工具栏优先分析已选的叶子，嵌套组和内置策略不冒充测速节点。 */
+function analyze(group: string, preferred?: string | null) {
+  menu.value?.hidePopover()
+  const nodes = targets.value.get(group)
+  if (!nodes?.length) return
+  quality.value = { group, name: preferred && nodes.includes(preferred) ? preferred : nodes[0] }
+}
+watch([() => store.profile?.id, () => store.mode], () => {
+  arena.value = false
+  menu.value?.hidePopover()
+  quality.value = undefined
+  context.value = undefined
+  editing.value = undefined
+})
 onScopeDispose(stop)
 const partial = computed(() => store.nodes.some((n) => restricted(n.name)))
 const groupOnly = computed(() =>
@@ -79,13 +155,6 @@ const groupOnly = computed(() =>
     'GLOBAL does not include this proxy. It can still be tested.',
   ),
 )
-
-/** 区分节点、嵌套组与内置策略，不尝试递归展开组引用或猜测测速结果。 */
-function kind(name: string) {
-  const node = store.nodeMap.get(name)
-  if (node) return node.provider ? node.protocol + ' · ' + node.provider : node.protocol
-  return t(byName.value.has(name) ? '代理组' : Object.hasOwn(builtins, name) ? builtins[name] : '策略')
-}
 
 const collator = computed(() => new Intl.Collator(locale.value, { numeric: true, sensitivity: 'base' }))
 /** 仅对副本排序。相同延迟、失败或未测速的成员保持订阅内的相对位置。 */
@@ -109,24 +178,28 @@ function shown(group: string, name: string, selected: string | null) {
 
 const filtered = computed(() =>
   groups.value.flatMap((group) => {
-    const q = keyword.value
+    const wholeGroup = matchesGroup(group.name)
     const selected = chosen(group)
-    const members = (
-      !q || group.name.toLowerCase().includes(q)
-        ? group.proxies
-        : group.proxies.filter((name) =>
-            [name, kind(name), identities.value.get(name)?.region, identities.value.get(name)?.code]
-              .join(' ')
-              .toLowerCase()
-              .includes(q),
-          )
-    ).filter((name) => shown(group.name, name, selected))
-    if (q && !members.length && !group.name.toLowerCase().includes(q)) return []
+    const matches = group.proxies.filter(name =>
+      (wholeGroup || matchesMember(name)) && shown(group.name, name, selected),
+    )
+    if (!wholeGroup && !matches.length) return []
+    const starred = onlyFavorites.value.has(group.name)
+    const { pinned, rest } = splitFavorites(sorted(group.name, matches), favorites.value)
+    const members = starred ? pinned : pinned.length ? pinned.concat(rest) : rest
+    // 筛选时只测本组直接列出的收藏节点，不递归测试被隐藏的子组。
+    const batch = starred
+      ? [...new Set(group.proxies.filter(name => favorites.value.has(name)))]
+      : targets.value.get(group.name) ?? []
     return [
       {
         group,
         display: byName.value.get(group.name)!,
-        members: sorted(group.name, members),
+        members,
+        analysisNode: starred && !members.includes(selected ?? '') ? members[0] : selected,
+        batch,
+        starred,
+        testLabel: starred ? t('收藏测速', 'Test favorites') : t('全部测速'),
         selected,
       },
     ]
@@ -141,14 +214,24 @@ watch(
   () => {
     expanded.value.clear()
     hideFailed.value.clear()
+    onlyFavorites.value.clear()
     query.value = ''
   },
 )
 
-/** 各组可以单独切换是否列出测速失败的节点。 */
-function toggleFailed(name: string) {
-  if (hideFailed.value.has(name)) hideFailed.value.delete(name)
-  else hideFailed.value.add(name)
+/** 手动切换时只对本组补位，自动测速和搜索仍直接刷新。 */
+function toggleFailed(name: string, event: MouseEvent) {
+  const grid = (event.currentTarget as HTMLElement).closest('.proxy-group')?.querySelector<HTMLElement>('.members')
+  void animateFilter(grid, () => {
+    if (!hideFailed.value.delete(name)) hideFailed.value.add(name)
+  })
+}
+
+/** 展开刚启用筛选的组，便于直接看到结果或取消空筛选。 */
+function toggleFavorites(name: string) {
+  if (onlyFavorites.value.delete(name)) return
+  onlyFavorites.value.add(name)
+  if (!opened(name)) toggle(name)
 }
 
 /** 区分搜索时的临时展开与用户手动展开。 */
@@ -158,6 +241,16 @@ function opened(name: string) {
   )
 }
 
+// 仅可见的嵌套组需要读取出口探测记录，搜索展开和收藏过滤也遵循同一规则。
+watch(
+  () => filtered.value.some(({ group, members }) =>
+    opened(group.name) && members.some(name => groupIndex.value.has(name)),
+  ),
+  visible => { store.groupCardsVisible = visible },
+  { immediate: true },
+)
+onScopeDispose(() => { store.groupCardsVisible = false })
+
 /** 各组可以独立展开或折叠。 */
 function toggle(name: string) {
   const set = keyword.value ? searchCollapsed.value : expanded.value
@@ -165,12 +258,29 @@ function toggle(name: string) {
   else set.add(name)
 }
 
+/** 仅对展开后首屏的卡片错峰淡入。滚动、测速或筛选补位不重复播放。 */
+function revealMembers(panel: Element) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const grid = panel.querySelector<HTMLElement>('.members')
+  if (!grid) return
+  const bottom = grid.clientHeight
+  let index = 0
+  for (const card of grid.children) {
+    if (!(card instanceof HTMLElement) || card.offsetTop >= bottom) break
+    if (!card.classList.contains('node-card')) continue
+    card.animate([{ opacity: 0, transform: 'translateY(-5px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 210, delay: Math.min(index++ * 35, 175), easing: 'ease-out', fill: 'backwards' })
+  }
+}
+
 /** 展开并定位此组的已选卡片。只有搜索排除了目标时才清空搜索，不改变节点选择。 */
-async function revealSelected(event: MouseEvent, group: ProxyGroup, members: readonly string[]) {
+async function revealSelected(event: MouseEvent, group: ProxyGroup) {
   const selected = chosen(group)
   const section = (event.currentTarget as HTMLElement).closest('.proxy-group')
   if (!section || !selected) return
-  if (!members.includes(selected)) query.value = ''
+  if (!favorites.value.has(selected)) onlyFavorites.value.delete(group.name)
+  if (!filtered.value.find(item => item.group.name === group.name)?.members.includes(selected))
+    query.value = ''
   if (keyword.value) searchCollapsed.value.delete(group.name)
   else expanded.value.add(group.name)
   await nextTick()
@@ -190,26 +300,21 @@ async function revealSelected(event: MouseEvent, group: ProxyGroup, members: rea
     )
 }
 
-/** 记录该代理组的手动选择，不改动其他组，也不强制开启系统代理。 */
-async function choose(group: ProxyGroup, member: string) {
-  if (group.type !== 'select' || store.busy || restricted(member) || chosen(group) === member) return
-  if (!store.profile) return
-  const id = store.profile.id
-  if (!(await store.chooseNode(group.name, member)) || store.profile?.id !== id) return
-  if (store.runtime && store.selected(group.name) !== member) {
-    notify(
-      t(
-        '内核尚未确认该选择，请查看当前选中项。',
-        'The core has not confirmed this choice. Check the current selection.',
-      ),
-    )
-    return
-  }
-  notify(globalMode.value ? t('已保存全局节点', 'Global proxy saved.') : t('已保存该组的选择'))
+/** 只有现有选点流程成功后才退出质量窗口。 */
+async function applyNode(member: string) {
+  const group = qualityGroup.value
+  if (group?.proxies.includes(member) && await choose(group, member)) quality.value = undefined
 }
 </script>
 
 <template>
+  <NodeArena v-if="arena && store.profile" @close="arena = false" />
+  <template v-else>
+  <Teleport to="#page-actions">
+    <button v-if="store.profile" class="arena-entry" @click="arena = true">
+      <Trophy :size="16" />{{ t('节点竞技场', 'Proxy arena') }}
+    </button>
+  </Teleport>
   <section class="panel mode-panel">
     <div>
       <Route :size="19" />
@@ -243,8 +348,8 @@ async function choose(group: ProxyGroup, member: string) {
         ? t('全部节点') + ' · ' + store.nodes.length
         : count(store.profile.groups.length, '代理组') + ' · ' + count(store.nodes.length, '节点')
     "
-    :label="t('搜索代理组或节点')"
-    :placeholder="t('搜索分组、节点或协议')"
+    :label="t('搜索分组、节点、别名、备注或协议')"
+    :placeholder="t('搜索节点、别名或备注')"
     :empty="filtered.length === 0"
   >
     <template #actions><CollectionEditor /></template>
@@ -257,8 +362,8 @@ async function choose(group: ProxyGroup, member: string) {
         store.runtime
           ? t('正在加载代理集合…', 'Loading proxy providers…')
           : t(
-              '开启连接后，将显示代理集合中的动态节点。',
-              'Connect to load dynamic proxies from providers.',
+              '启动内核后，将加载代理集合中的动态节点。',
+              'Start the core to load dynamic proxies from providers.',
             )
       }}
     </p>
@@ -270,9 +375,9 @@ async function choose(group: ProxyGroup, member: string) {
         )
       }}
     </p>
-    <div class="groups">
+    <div ref="groupList" class="groups">
       <section
-        v-for="({ group, display, members, selected }, i) in filtered"
+        v-for="({ group, display, members, selected, analysisNode, batch, starred, testLabel }, i) in filtered"
         :key="group.name"
         class="proxy-group"
       >
@@ -306,7 +411,7 @@ async function choose(group: ProxyGroup, member: string) {
               :display="byName.get(selected)!"
               :size="18"
             />
-            <span class="selection" :title="selected ?? ''">
+            <span class="selection" :title="selected ? titleFor(selected) : undefined">
               {{
                 selected
                   ? (identities.get(selected)?.label ?? byName.get(selected)?.label ?? selected)
@@ -319,7 +424,7 @@ async function choose(group: ProxyGroup, member: string) {
           </button>
           <div v-else class="all-title">
             <Globe2 :size="18" />{{ t('全部节点') }}
-            <span v-if="selected" class="selection" :title="selected">{{
+            <span v-if="selected" class="selection" :title="titleFor(selected)">{{
               selected === 'DIRECT' ? t('直连') : (identities.get(selected)?.label ?? selected)
             }}</span>
           </div>
@@ -350,6 +455,16 @@ async function choose(group: ProxyGroup, member: string) {
             <span class="bar-split" aria-hidden="true" />
             <button
               type="button"
+              class="favorite-filter"
+              :aria-pressed="starred"
+              :aria-label="t('仅显示收藏', 'Favorites only') + ' · ' + display.label"
+              :title="starred ? t('显示全部节点', 'Show all proxies') : t('仅显示收藏', 'Favorites only')"
+              @click="toggleFavorites(group.name)"
+            >
+              <Star :size="17" :fill="starred ? 'currentColor' : 'none'" />
+            </button>
+            <button
+              type="button"
               class="hide-failed"
               :aria-pressed="hideFailed.has(group.name)"
               :title="t(hideFailed.has(group.name) ? '显示测速失败节点' : '隐藏测速失败节点')"
@@ -358,33 +473,26 @@ async function choose(group: ProxyGroup, member: string) {
                 ' · ' +
                 display.label
               "
-              @click="toggleFailed(group.name)"
+              @click="toggleFailed(group.name, $event)"
             >
               <EyeOff :size="17" />
             </button>
-            <button
-              v-if="progress?.group === group.name && progress.canStop"
-              type="button"
+            <GroupDelayButton
               class="test-all"
-              :disabled="progress.stopping"
-              :title="t('当前批次完成后停止', 'Stop after the current batch')"
-              :aria-label="t('停止后续批次', 'Stop remaining batches') + ' · ' + display.label"
-              @click="stop"
-            >
-              <LoaderCircle v-if="progress.stopping" class="spinning" :size="17" />
-              <Square v-else :size="13" fill="currentColor" />
-            </button>
+              :group="group.name"
+              :label="display.label"
+              :batch="batch"
+              :test-label="testLabel"
+            />
             <button
-              v-else
               type="button"
-              class="test-all"
-              :disabled="pending.size > 0 || !targets.get(group.name)?.length"
-              :title="t('全部测速') + ' · ' + count(targets.get(group.name)?.length ?? 0, '节点')"
-              :aria-label="t(display.label + '全部测速', 'Test all in ' + display.label)"
-              @click="measure(targets.get(group.name)!, group.name, true)"
+              class="quality-trigger"
+              :disabled="!targets.get(group.name)?.length"
+              :aria-label="t('质量分析', 'Quality') + ' · ' + display.label"
+              :title="t('节点质量分析', 'Node quality')"
+              @click="analyze(group.name, analysisNode)"
             >
-              <LoaderCircle v-if="progress?.group === group.name" class="spinning" :size="17" />
-              <Gauge v-else :size="17" />
+              <ChartNoAxesCombined :size="16" /><span>{{ t('质量分析', 'Quality') }}</span>
             </button>
             <button
               type="button"
@@ -392,77 +500,137 @@ async function choose(group: ProxyGroup, member: string) {
               :disabled="!selected || !group.proxies.includes(selected)"
               :title="t('滚动到已选', 'Scroll to selection')"
               :aria-label="t('滚动到已选', 'Scroll to selection') + ' · ' + display.label"
-              @click="revealSelected($event, group, members)"
+              @click="revealSelected($event, group)"
             >
               <LocateFixed :size="17" />
             </button>
           </div>
         </div>
-        <div v-if="opened(group.name)" :id="'members-' + i">
-          <div class="members">
-            <div
-              v-for="member in members"
-              :key="member"
-              class="node-card"
-              :class="{ chosen: member === selected }"
-            >
-              <button
-                class="member"
-                :disabled="group.type !== 'select' || store.busy || restricted(member)"
-                :title="restricted(member) ? groupOnly : undefined"
-                :aria-pressed="member === selected"
-                @click="choose(group, member)"
-              >
-                <img
-                  v-if="identities.get(member)?.src"
-                  class="region-flag"
-                  :src="identities.get(member)?.src"
-                  :alt="identities.get(member)?.region"
-                  :title="identities.get(member)?.region"
-                  width="25"
-                  height="25"
-                />
-                <GroupIcon v-else-if="byName.has(member)" :display="byName.get(member)!" :size="22" />
-                <component v-else :is="store.nodeMap.has(member) ? Globe2 : ArrowRightLeft" :size="17" />
-                <span
-                  ><b :title="member">{{
-                    identities.get(member)?.label ?? byName.get(member)?.label ?? member
-                  }}</b
-                  ><small :title="kind(member)"
-                    >{{ restricted(member) ? t('无法全局选择', 'Outside GLOBAL') + ' · ' : ''
-                    }}{{ kind(member) }}</small
-                  ></span
+        <Transition name="bee-fold" @enter="revealMembers" @before-leave="el => el.setAttribute('inert', '')">
+          <div v-if="opened(group.name)" :id="'members-' + i">
+            <div>
+              <div class="members">
+                <div
+                  v-for="member in members"
+                  :key="member"
+                  class="node-card"
+                  :data-node="member"
+                  :class="{ chosen: member === selected, measuring: pending.get(member) === group.name }"
+                  @contextmenu="openMenu($event, group.name, member)"
+                  @keydown.shift.f10="openMenu($event, group.name, member)"
                 >
-                <Check v-if="member === selected" :size="16" />
-              </button>
-              <button
-                v-if="store.nodeMap.has(member)"
-                class="node-test"
-                type="button"
-                :title="t(pending.has(member) ? '正在测速' : '测试节点延迟')"
-                :aria-label="t('测试节点延迟') + ' ' + member"
-                :disabled="pending.has(member) || !!progress"
-                @click="measure([member], group.name)"
-              >
-                <LoaderCircle v-if="pending.get(member) === group.name" :size="16" class="spinning" />
-                <Gauge v-else-if="delay(group.name, member) === undefined" :size="17" />
-                <span v-else-if="delay(group.name, member) === null" class="failed">{{
-                  t('失败')
-                }}</span>
-                <span v-else class="latency">{{ delay(group.name, member) }} ms</span>
-              </button>
+                  <button
+                    class="member"
+                    :disabled="group.type !== 'select' || store.busy || restricted(member)"
+                    :title="restricted(member) ? groupOnly : identities.has(member) ? titleFor(member) : undefined"
+                    :aria-pressed="member === selected"
+                    @click="choose(group, member)"
+                  >
+                    <GroupMember
+                      v-if="byName.has(member)"
+                      :name="member"
+                      :display="byName.get(member)!"
+                      :groups="groupIndex"
+                      :selected="member === selected"
+                    />
+                    <template v-else>
+                      <img
+                        v-if="identities.get(member)?.src"
+                        class="region-flag"
+                        :src="identities.get(member)?.src"
+                        :alt="identities.get(member)?.region"
+                        :title="identities.get(member)?.region"
+                        width="25"
+                        height="25"
+                      />
+                      <component v-else :is="store.nodeMap.has(member) ? Globe2 : ArrowRightLeft" :size="17" />
+                      <span>
+                        <b :title="titleFor(member)">{{ identities.get(member)?.label ?? member }}</b>
+                        <small :title="identities.get(member)?.annotation ? kind(member) + '\n' + titleFor(member) : kind(member)">
+                          {{ restricted(member) ? t('无法全局选择', 'Outside GLOBAL') + ' · ' : '' }}{{ kind(member, identities.get(member)?.annotation?.note) }}
+                        </small>
+                      </span>
+                      <Check v-if="member === selected" :size="16" />
+                    </template>
+                  </button>
+                  <NodeFavorite v-if="store.nodeMap.has(member)" :name="member" />
+                  <button
+                    v-if="store.nodeMap.has(member)"
+                    class="node-test"
+                    type="button"
+                    :class="{ stale: !pending.has(member) && controls.details(group.name, member)?.stale }"
+                    :title="pending.has(member) ? t('正在测速') : controls.details(group.name, member)?.title ?? t('测试节点延迟')"
+                    :aria-label="t('测试节点延迟') + ' ' + member"
+                    :disabled="pending.has(member) || !!progress"
+                    @click="measure([member], group.name)"
+                  >
+                    <Transition name="measured">
+                      <LoaderCircle v-if="pending.get(member) === group.name" :size="16" class="spinning" />
+                      <Zap
+                        v-else-if="delay(group.name, member) === undefined"
+                        :size="17"
+                        fill="currentColor"
+                        fill-opacity="0.23"
+                      />
+                      <span v-else-if="delay(group.name, member) === null" class="failed">{{ t('失败') }}</span>
+                      <span v-else class="latency">{{ delay(group.name, member) }} ms</span>
+                    </Transition>
+                  </button>
+                </div>
+                <p v-if="!members.length">
+                  {{ starred ? t('没有匹配的收藏节点，点击星标取消筛选。', 'No matching favorites. Click the star to clear the filter.')
+                    : t('当前组没有可用成员。', 'No members available in this group.') }}
+                </p>
+              </div>
             </div>
-            <p v-if="!members.length">
-              {{ t('当前组没有可用成员。', 'No members available in this group.') }}
-            </p>
           </div>
-        </div>
+        </Transition>
       </section>
     </div>
   </SearchPanel>
+  <div ref="menu" popover="auto" class="quality-menu" role="menu">
+    <NodeFavorite v-if="context" :name="context.name" menu @click="menu?.hidePopover()" />
+    <button v-if="context" role="menuitem" aria-haspopup="dialog" @click="editNote(context.name)">
+      <SquarePen :size="16" />{{ t('编辑别名与备注') }}
+    </button>
+    <button v-if="context" role="menuitem" @click="analyze(context.group, context.name)">
+      <ChartNoAxesCombined :size="16" />{{ t('查看质量分析', 'View node quality') }}
+    </button>
+  </div>
+  <NodeNoteDialog
+    v-if="editing && store.profile"
+    :id="store.profile.id"
+    :name="editing"
+    @saved="showSavedNote"
+    @close="editing = undefined"
+  />
+  <NodeQualityDialog
+    v-if="quality && qualityGroup && store.profile && targets.get(quality.group)?.length"
+    :id="store.profile.id"
+    :group="qualityGroup"
+    :initial="quality.name"
+    :names="targets.get(quality.group) ?? []"
+    :identities="identities"
+    @choose="applyNode"
+    @close="quality = undefined"
+  />
+  </template>
 </template>
 
 <style scoped>
+.arena-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--brand);
+  background: var(--card);
+  font-size: 13px;
+  font-weight: 550;
+}
+.arena-entry:hover { background: var(--tint); }
 .direct-mode {
   display: grid;
   place-items: center;
@@ -584,6 +752,7 @@ async function choose(group: ProxyGroup, member: string) {
   outline-offset: -3px;
 }
 .members {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 258px), 1fr));
   gap: 10px;
@@ -607,11 +776,11 @@ async function choose(group: ProxyGroup, member: string) {
   position: relative;
 }
 .group-row {
-  padding-right: 286px;
+  padding-right: 422px;
 }
 .flat .all-title:has(+ .test-bar .progress-label),
 .group-row:has(+ .test-bar .progress-label) {
-  padding-right: 356px;
+  padding-right: 492px;
 }
 .group-row .chevron {
   position: absolute;
@@ -621,7 +790,7 @@ async function choose(group: ProxyGroup, member: string) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 16px 280px 16px 16px;
+  padding: 16px 416px 16px 16px;
   color: var(--body);
   font-weight: 550;
 }
@@ -649,6 +818,7 @@ async function choose(group: ProxyGroup, member: string) {
 }
 .test-bar .locate,
 .test-bar .test-all,
+.test-bar .favorite-filter,
 .test-bar .hide-failed {
   display: grid;
   place-items: center;
@@ -688,8 +858,16 @@ async function choose(group: ProxyGroup, member: string) {
   background: var(--tint);
   color: var(--brand);
 }
+.test-bar .favorite-filter,
 .test-bar .hide-failed {
   margin-left: 0;
+}
+.favorite-filter:is([aria-pressed=true], :hover) {
+  color: #e6a013;
+  background: color-mix(in srgb, currentColor 12%, var(--card));
+}
+@media (hover: hover) {
+  .node-card:not(:hover, :focus-within) .node-favorite[aria-pressed=false] { opacity: 0; }
 }
 .test-bar .test-all {
   margin-left: 8px;
@@ -735,6 +913,9 @@ async function choose(group: ProxyGroup, member: string) {
   min-height: 32px;
   padding: 4px 6px;
 }
+.node-test.stale:not(:hover) {
+  opacity: 0.62;
+}
 .latency {
   color: var(--positive);
 }
@@ -748,6 +929,35 @@ async function choose(group: ProxyGroup, member: string) {
   min-width: 0;
   content-visibility: auto;
   contain-intrinsic-size: auto 62px;
+}
+/* 只在本组实际请求中的卡片扫光。批次结束立即显示结果，不为动效延长测速。 */
+@media (prefers-reduced-motion: no-preference) {
+  .node-card.measuring {
+    position: relative;
+    isolation: isolate;
+    overflow: clip;
+  }
+  .measuring::before {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(104deg, transparent 10%, color-mix(in srgb, var(--brand) 13%, transparent) 53%,
+      #52cfff61 54%, transparent 55%);
+    animation: node-scan 1.12s ease-in-out infinite backwards;
+  }
+  .measuring:nth-child(3n+2)::before { animation-delay: .08s; }
+  .measuring:nth-child(3n)::before { animation-delay: .16s; }
+  .node-test span.measured-enter-active { animation: node-result .38s cubic-bezier(.2,.8,.25,1); }
+}
+@keyframes node-scan {
+  from { transform: translateX(-61%); }
+  to { transform: translateX(90%); }
+}
+@keyframes node-result {
+  from { opacity: .3; transform: translateY(4px) scale(.86); }
+  60% { transform: translateY(-1px) scale(1.09); }
 }
 .member {
   min-width: 0;
@@ -793,5 +1003,66 @@ async function choose(group: ProxyGroup, member: string) {
 }
 .member b {
   font-size: 13px;
+}
+.quality-trigger, .quality-menu button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  min-height: 32px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.quality-trigger {
+  margin-left: 6px;
+  color: var(--brand);
+  background: var(--tint);
+  font-weight: 550;
+}
+.quality-trigger:enabled:hover { box-shadow: inset 0 0 0 1px var(--brand); }
+.quality-trigger:disabled { opacity: .55; }
+.quality-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: 11px;
+  box-shadow: 0 8px 24px #12224525;
+  font-size: 13px;
+}
+.quality-menu button { display: flex; justify-content: flex-start; width: 100%; }
+.quality-menu button:is(:hover,:focus-visible) { color: var(--brand); background: var(--tint); }
+@media (max-width: 980px) {
+  .quality-trigger span { display: none; }
+  .group-row, .all-title { padding-right: 366px; }
+  .flat .all-title:has(+ .test-bar .progress-label),
+  .group-row:has(+ .test-bar .progress-label) { padding-right: 436px; }
+}
+</style>
+
+<style>
+/* 只有产生有效排名才揭晓，停止测试和全不可达时不触发。 */
+@media (prefers-reduced-motion: no-preference) {
+  .arena:has(.rank.place-1) .arena-banner .art {
+    transform-origin: 70% 78%;
+    animation: arena-trophy .64s ease-out;
+  }
+  .arena:has(.rank.place-1) .arena-banner .leader { animation: arena-winner .3s ease-out; }
+  .arena .rank:is(.place-1, .place-2, .place-3) { animation: arena-medal .36s ease-out backwards; }
+  .arena .rank.place-2 { animation-delay: .09s; }
+  .arena .rank.place-3 { animation-delay: .18s; }
+}
+@keyframes arena-trophy {
+  from { transform: scale(.85); }
+  35% { transform: rotate(-9deg) scale(1.04); }
+  68% { transform: rotate(5deg); }
+}
+@keyframes arena-winner { from { opacity: 0; transform: translateY(5px); } }
+@keyframes arena-medal {
+  from { opacity: 0; transform: translateY(-12px) scale(.7); }
+  70% { transform: translateY(2px) scale(1.08); }
 }
 </style>

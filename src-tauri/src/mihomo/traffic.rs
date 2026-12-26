@@ -1,6 +1,8 @@
 //! 每个代理实例有自己的累计计数基线，历史按设置中的天数保留小时汇总。
 pub(crate) mod history;
 pub(crate) mod icons;
+pub(crate) mod probe;
+pub(crate) mod quality;
 mod storage;
 use super::applications::{self, Owner, Probe};
 use super::rule_hits::Index;
@@ -380,6 +382,8 @@ enum Signal {
 
 /// 采样在 Rust 后台执行，最小化窗口或切换页面不会暂停统计。
 pub struct Monitor {
+    /// 每个转发实例单独维护最近五分钟的观测窗口，随实例释放。
+    pub(super) recent: probe::Shared,
     /// 仅随当前内核实例存活，清除流量归档不影响连接数。首次采样前或采样失败时未知。
     connections: Arc<Mutex<Option<usize>>>,
     sender: mpsc::Sender<Signal>,
@@ -450,9 +454,12 @@ impl Monitor {
         let (sender, rx) = mpsc::channel();
         let connections = Arc::new(Mutex::new(None));
         let current = Arc::clone(&connections);
+        let recent = probe::Shared::default();
+        let observations = recent.clone();
         let thread = thread::spawn(move || {
             let mut last = Instant::now();
             let mut recorder = history::Recorder::new(hits);
+            recorder.observations = observations;
             loop {
                 let signal = rx.recv_timeout(Duration::from_secs(1));
                 let done = matches!(
@@ -463,8 +470,8 @@ impl Monitor {
                 if let Ok(mut count) = current.lock() {
                     *count = snap.as_ref().map(Snapshot::connection_count);
                 }
-                if !done && snap.is_none() {
-                    super::proxy::check_background();
+                if !done {
+                    super::proxy::check_background(snap.is_none());
                 }
                 let clearing = matches!(signal, Ok(Signal::Clear(_)));
                 let result = if let Some(snapshot) = &mut snap {
@@ -488,6 +495,9 @@ impl Monitor {
                     recorder.finish(&local);
                 }
                 if done || result.is_err() {
+                    if let Ok(mut recent) = recorder.observations.lock() {
+                        recent.available = false;
+                    }
                     let _ = access(&local, |a| {
                         a.samples.clear();
                         a.failed = !done || (snap.is_some() && result.is_err());
@@ -503,6 +513,7 @@ impl Monitor {
             }
         });
         Self {
+            recent,
             connections,
             sender,
             thread: Some(thread),

@@ -465,10 +465,11 @@ pub(crate) fn apply(data: &mut Value, patch: &Value) -> Result<Vec<usize>> {
     Ok(local)
 }
 
-/// 已删除行和被覆盖的原值只留在主动打开的集合编辑器，便于逐行恢复。
-pub(crate) fn view(data: &Value, patch: &Value) -> Result<Value> {
+/// 只展开需要显示的分类，改名引用仍按完整配置解析。
+fn editor_rows(data: &Value, patch: &Value, sections: &[&str]) -> Result<Rows> {
     let mut rows = materialize(data, &parse(patch)?)?;
     let names = aliases(&rows, false);
+    rows.retain(|key, _| sections.contains(key));
     for (key, items) in &mut rows {
         for item in items {
             if let Some(original) = &mut item.original
@@ -483,7 +484,55 @@ pub(crate) fn view(data: &Value, patch: &Value) -> Result<Value> {
             rewrite(key, &mut item.value, &names)?;
         }
     }
-    serde_json::to_value(rows).map_err(|_| BROKEN.into())
+    Ok(rows)
+}
+
+/// 节点编辑弹窗沿用完整视图。
+pub(crate) fn view(data: &Value, patch: &Value) -> Result<Value> {
+    serde_json::to_value(editor_rows(data, patch, &SECTIONS)?).map_err(|_| BROKEN.into())
+}
+
+/// 分流列表不传递节点凭据、集合地址、内联内容或子规则正文。明细按类别与稳定标识单独读取。
+pub(super) fn rule_index(
+    data: &Value,
+    patch: &Value,
+    detail: Option<(String, String)>,
+) -> Result<Value> {
+    if let Some((section, id)) = detail {
+        if !matches!(section.as_str(), "rule-providers" | "sub-rules") {
+            return Err(INVALID.into());
+        }
+        let rows = editor_rows(data, patch, &[&section])?;
+        let item = rows[section.as_str()]
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or(STALE)?;
+        return Ok(json!({"item": item}));
+    }
+    let rows = editor_rows(data, patch, &["rules", "rule-providers", "sub-rules"])?;
+    let mut result = json!({"rules": rows["rules"]});
+    for key in ["rule-providers", "sub-rules"] {
+        let mut list = Vec::new();
+        for item in &rows[key] {
+            let value = &item.value;
+            let mut summary = json!({"name": value["name"].as_str()});
+            if key == "rule-providers" {
+                summary["type"] = json!(value["type"].as_str());
+                summary["behavior"] = json!(value["behavior"].as_str());
+            }
+            let entries = if key == "sub-rules" {
+                "rules"
+            } else {
+                "payload"
+            };
+            if let Some(items) = value[entries].as_array() {
+                summary["count"] = json!(items.len());
+            }
+            list.push(json!({"id":item.id, "source":item.source, "value":summary}));
+        }
+        result[key] = Value::Array(list);
+    }
+    Ok(result)
 }
 
 /// 只检查集合的基本形状，具体代理协议及其扩展选项仍由 Mihomo 校验。
@@ -532,14 +581,19 @@ fn input(key: &str, change: &Value, inverse: &Aliases, previous: Option<&Value>)
     Ok(value)
 }
 
-/// 本地手选和排序使用当前显示名称。按稳定 ID 对比前后名称，恢复云端名时也一起迁移。
+/// 手选、收藏、别名备注、排序和首页固定组按稳定 ID 对比前后名称，恢复云端名时也一起迁移。
 pub(super) fn sync_preferences(
     data: &Value,
     before: &Value,
     after: &Value,
     selected: &mut super::Selection,
 ) -> Result<()> {
-    if selected.choices.is_empty() && selected.sorts.is_empty() {
+    if selected.choices.is_empty()
+        && selected.sorts.is_empty()
+        && selected.favorites.is_empty()
+        && selected.node_notes.is_empty()
+        && selected.home_groups.as_ref().is_none_or(Vec::is_empty)
+    {
         return Ok(());
     }
     let before = parse(before)?;
@@ -547,6 +601,7 @@ pub(super) fn sync_preferences(
     let empty = Section::default();
     let mut renamed = HashMap::<String, String>::new();
     for key in ["proxies", "proxy-groups"] {
+        let mut changes = HashMap::<String, String>::new();
         let new = after.get(key).unwrap_or(&empty).rows(key, data)?;
         let names = new
             .iter()
@@ -559,10 +614,38 @@ pub(super) fn sync_preferences(
             {
                 let name = identity(key, &old.value)?;
                 if name != next {
-                    renamed.insert(name.into(), next.into());
+                    changes.insert(name.into(), next.into());
                 }
             }
         }
+        // 固定组和收藏分别跟随各自类型的改名，避免同名节点与暂时缺失的组串用偏好。
+        if key == "proxy-groups"
+            && let Some(groups) = &mut selected.home_groups
+        {
+            for name in groups {
+                if let Some(next) = changes.get(name) {
+                    name.clone_from(next);
+                }
+            }
+        }
+        if key == "proxies" && !changes.is_empty() {
+            // 先取出全部改名项再写回，互换名称时不会覆盖另一节点的备注。
+            let moved: Vec<_> = changes
+                .iter()
+                .filter_map(|(old, new)| {
+                    selected
+                        .node_notes
+                        .remove(old)
+                        .map(|note| (new.clone(), note))
+                })
+                .collect();
+            selected.node_notes.extend(moved);
+            selected.favorites = std::mem::take(&mut selected.favorites)
+                .into_iter()
+                .map(|name| changes.get(&name).cloned().unwrap_or(name))
+                .collect();
+        }
+        renamed.extend(changes);
     }
     if !renamed.is_empty() {
         let translate = |s: String| renamed.get(&s).cloned().unwrap_or(s);
@@ -720,6 +803,34 @@ mod tests {
     }
 
     #[test]
+    fn rule_index_limits_details_and_keeps_stable_positions() {
+        let raw = json!({
+            "proxies":[{"name":"P","type":"ss","password":"node-secret"}],
+            "rules":["DOMAIN,a,P","DOMAIN,a,P","MATCH,DIRECT"],
+            "rule-providers":{"ads":{"type":"http","behavior":"domain","url":"https://private.invalid","header":{"Token":["key"]}}},
+            "sub-rules":{"work":["DOMAIN,intranet,P"]}
+        });
+        let full = view(&raw, &Value::Null).unwrap();
+        let patch = change(
+            &raw,
+            &Value::Null,
+            &json!({"section":"rules","kind":"delete","id":full["rules"][0]["id"]}),
+        )
+        .unwrap();
+        let index = rule_index(&raw, &patch, None).unwrap();
+        assert_eq!(index["rules"][0]["source"], "deleted");
+        assert_eq!(index["rules"][1]["id"], full["rules"][1]["id"]);
+        assert_eq!(index["sub-rules"][0]["value"]["count"], 1);
+        for hidden in ["node-secret", "private.invalid", "Token", "intranet"] {
+            assert!(!index.to_string().contains(hidden));
+        }
+        let id = index["rule-providers"][0]["id"].as_str().unwrap();
+        let detail = rule_index(&raw, &patch, Some(("rule-providers".into(), id.into()))).unwrap();
+        assert_eq!(detail["item"], full["rule-providers"][0]);
+        assert!(rule_index(&raw, &patch, Some(("proxies".into(), "c:0:P".into()))).is_err());
+    }
+
+    #[test]
     fn removed_fields_do_not_recreate_missing_containers() {
         let raw =
             json!({"proxies":[{"type":"ss","name":"A","ws-opts":{"headers":{"Host":"old"}}}]});
@@ -757,6 +868,19 @@ mod tests {
         let patch = rename(&Value::Null, "proxies", "A2");
         let patch = rename(&patch, "proxy-groups", "G2");
         let mut selected = super::super::Selection::default();
+        selected.favorites.insert("A".into());
+        selected.node_notes.insert(
+            "A".into(),
+            super::super::NodeNote {
+                alias: "主力".into(),
+                note: "晚高峰".into(),
+            },
+        );
+        selected.home_groups = Some(vec!["G".into(), "A".into()]);
+        sync_preferences(&raw, &Value::Null, &patch, &mut selected).unwrap();
+        assert!(selected.favorites.contains("A2"));
+        assert_eq!(selected.node_notes["A2"].alias, "主力");
+        assert_eq!(json!(selected.home_groups), json!(["G2", "A"]));
         selected.choices.insert("G".into(), "A".into());
         selected.sorts.insert("G".into(), "delay".into());
         sync_preferences(&raw, &Value::Null, &patch, &mut selected).unwrap();
@@ -765,6 +889,10 @@ mod tests {
         sync_preferences(&raw, &patch, &Value::Null, &mut selected).unwrap();
         assert_eq!(selected.choices["G"], "A");
         assert_eq!(selected.sorts["G"], "delay");
+        assert!(selected.favorites.contains("A"));
+        assert_eq!(selected.node_notes["A"].note, "晚高峰");
+        assert!(!selected.node_notes.contains_key("A2"));
+        assert_eq!(json!(selected.home_groups), json!(["G", "A"]));
         let out = merged(&raw, &patch);
         assert_eq!(out["proxy-groups"][0]["proxies"], json!(["A2", "DIRECT"]));
         assert_eq!(

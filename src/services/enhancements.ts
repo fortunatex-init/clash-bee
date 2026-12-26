@@ -41,9 +41,10 @@ export interface CollectionChange {
 /** 仅当前编辑器读取详细配置。版本随原文和本类增强而变，旧窗口不得覆盖新修改。 */
 async function access<T>(
   id: string,
-  area: 'settings' | 'collections' | 'appRoutes',
+  area: 'settings' | 'collections' | 'appRoutes' | 'ruleIndex',
   revision?: string,
   change?: unknown,
+  detail?: ['rule-providers' | 'sub-rules', string],
 ): Promise<T> {
   const store = useSubscriptionStore()
   if (id !== store.activeId) throw new Error(t('配置项已更新，请重新打开'))
@@ -51,6 +52,7 @@ async function access<T>(
     action: 'enhancement',
     id,
     area,
+    detail,
     revision,
     change,
   })
@@ -78,6 +80,22 @@ export function loadCollections(id: string) {
 /** 提交后使用经校验的最新集合和过滤后的订阅投影。 */
 export function saveCollection(id: string, revision: string, change: CollectionChange) {
   return access<CollectionView>(id, 'collections', revision, change)
+}
+
+/** 分流工作区与节点弹窗共用版本和提交逻辑，列表不接收节点与提供者的敏感字段。 */
+export type RuleIndex = Pick<CollectionView, 'rules' | 'sub-rules' | 'rule-providers' | 'revision'>
+/** 首次打开只读列表，保存后返回新版本的同一份列表。 */
+export function ruleIndex(id: string, revision?: string, change?: CollectionChange) {
+  return access<RuleIndex>(id, 'ruleIndex', revision, change)
+}
+
+/** 明细版本必须和打开时的列表一致，不能用已更新的明细覆盖旧草稿。 */
+export async function ruleDetail(id: string, section: 'rule-providers' | 'sub-rules', key: string, revision: string) {
+  const result = await access<{ revision: string; item: CollectionItem }>(
+    id, 'ruleIndex', undefined, undefined, [section, key],
+  )
+  if (result.revision !== revision || result.item.id !== key) throw new Error(t('配置项已更新，请重新打开'))
+  return result.item
 }
 
 /** 面板只读取策略名称和自己管理的进程匹配项，不加载节点凭据。 */

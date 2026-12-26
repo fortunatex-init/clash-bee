@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_assets import (
     META_FILES,
     PLATFORMS,
+    installer_names,
     is_complete,
     missing_platforms,
     present_platforms,
@@ -36,9 +37,21 @@ def release_exists(tag):
     return result.returncode == 0
 
 
-def release_assets(tag):
-    data = json.loads(run(["gh", "release", "view", tag, "--json", "assets"]).stdout)
-    return {asset["name"] for asset in data.get("assets", [])}
+def verified_release_assets(tag, version, files):
+    """覆盖清单前，确认本地确实包含原有安装包，且内容与线上完全一致。"""
+    repo = os.environ["GH_REPO"]
+    data = json.loads(run(["gh", "api", f"repos/{repo}/releases/tags/{tag}"]).stdout)
+    assets = {asset["name"]: asset for asset in data["assets"]}
+    for name in installer_names(version):
+        if name not in assets:
+            continue
+        if name not in files:
+            raise SystemExit(f"Refusing to omit a published package: {name}")
+        with Path(name).open("rb") as package:
+            digest = hashlib.file_digest(package, "sha256").hexdigest()
+        if assets[name]["digest"] != f"sha256:{digest}":
+            raise SystemExit(f"Published package differs from the update manifest input: {name}")
+    return set(assets)
 
 
 def changelog_section(version):
@@ -197,7 +210,7 @@ def main():
     prerelease = "-rc." in version
 
     if release_exists(tag):
-        current = release_assets(tag)
+        current = verified_release_assets(tag, version, files)
         uploads = []
         for name in files:
             if name in META_FILES or name not in current:

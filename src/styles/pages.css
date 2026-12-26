@@ -83,12 +83,10 @@
   margin-left: auto;
   font-size: 13px;
 }
-.slow,
-.node-pick .node-speed.slow {
+.slow {
   color: #bb701c;
 }
-.dark .slow,
-.dark .node-pick .node-speed.slow {
+.dark .slow {
   color: #ffc870;
 }
 .slow .bars i:nth-child(n + 3) {
@@ -101,57 +99,6 @@
   gap: 14px;
   color: var(--quiet);
   padding: 70px 0;
-}
-.rule {
-  display: grid;
-  align-items: center;
-  grid-template-columns: 7% 22% minmax(0, 1fr) 20% minmax(102px, 12%);
-  overflow-wrap: anywhere;
-  color: var(--body);
-  min-height: 57px;
-  border-bottom: 1px solid var(--divider);
-  padding: 0 18px;
-  font-size: 13px;
-}
-.rule:last-child {
-  border: 0;
-}
-.rule.label {
-  background: var(--subtle);
-  min-height: 40px;
-  border-radius: 9px;
-  border: 0;
-  color: var(--quiet);
-  font-size: 12px;
-}
-.rule strong {
-  font-size: 14px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-  padding-right: 10px;
-  color: var(--ink);
-}
-.rule span:first-child {
-  color: var(--quiet);
-  font-variant-numeric: tabular-nums;
-}
-.rule span:nth-last-child(-n + 2) {
-  text-align: center;
-}
-.proxied,
-.direct {
-  background: var(--tint);
-  font-size: 12px;
-  border-radius: 6px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  justify-self: center;
-  padding: 3px 11px;
-  color: var(--brand);
-}
-.direct {
-  background: color-mix(in srgb, var(--green) 11%, var(--card));
-  color: var(--positive);
 }
 .profile.full .sub-body {
   margin: 26px 0 10px;
@@ -337,12 +284,6 @@
     --topbar-height: 70px;
     --page-bottom: 18px;
   }
-  .hero {
-    height: 182px;
-  }
-  .node-pick {
-    margin-top: 17px;
-  }
   .split {
     min-height: 281px;
   }
@@ -417,6 +358,23 @@
   }
   .nodes .node-speed {
     font-size: 12px;
+  }
+}
+/* 由内容撑开单行网格，避免固定高度裁切长文案。只在过渡期间裁剪，保留原滚动与焦点。 */
+@media (prefers-reduced-motion: no-preference) {
+  .bee-fold-enter-active, .bee-fold-leave-active {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 1fr;
+    transition: grid-template-rows var(--fold-time, .22s) ease, opacity .18s ease;
+  }
+  .bee-fold-enter-active > *, .bee-fold-leave-active > * {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .bee-fold-enter-from, .bee-fold-leave-to {
+    grid-template-rows: 0fr;
+    opacity: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Gauge } from '@lucide/vue'
+import { Zap } from '@lucide/vue'
 import { t } from '@/lib/i18n'
 import { useNotice } from '@/composables/useNotice'
 import { useSubscriptionStore } from '@/features/subscriptions/store'
@@ -95,7 +95,7 @@ async function save(key: keyof DelaySettings, input?: unknown) {
 <template>
   <section class="panel settings-group delay-settings" aria-labelledby="delay-title">
     <h2 id="delay-title" class="settings-heading">
-      <Gauge aria-hidden="true" />{{ t('节点测速', 'Latency tests') }}
+      <Zap aria-hidden="true" fill="currentColor" fill-opacity="0.23" />{{ t('节点测速', 'Latency tests') }}
     </h2>
     <SettingRow
       v-for="field in fields"

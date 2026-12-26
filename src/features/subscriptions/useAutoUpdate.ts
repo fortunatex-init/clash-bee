@@ -1,9 +1,16 @@
-import { onScopeDispose, watch } from 'vue'
-import { useSubscriptionStore } from './store'
+import { computed, onScopeDispose, watch } from 'vue'
+import type { useTraffic } from '@/features/traffic/store'
+import type { useSubscriptionStore } from './store'
 
 /** 按订阅独立计算下一次更新时间，挂起或关机期间错过的周期只补一次。 */
-export function useAutoUpdate() {
-  const store = useSubscriptionStore()
+export function useAutoUpdate(
+  store: ReturnType<typeof useSubscriptionStore>,
+  traffic: ReturnType<typeof useTraffic>,
+) {
+  // 端口状态和连接操作都已确认后才补更新，普通订阅不受影响。
+  const beeReady = computed(
+    () => !traffic.pending && !traffic.failure && traffic.live?.subscriptionProxyReady === true,
+  )
   const attempted = new Map<string, number>()
   let timer: number | undefined
 
@@ -15,16 +22,17 @@ export function useAutoUpdate() {
       .flatMap((profile) => {
         const minutes = profile.customMinutes ?? profile.serverMinutes
         if (profile.source !== 'url' || !minutes) return []
+        if (profile.route === 'bee' && !beeReady.value) return []
         const start = Math.max(profile.updatedAt * 1000, attempted.get(profile.id) ?? 0)
-        return [{ id: profile.id, due: start + minutes * 60_000 }]
+        return [{ id: profile.id, route: profile.route, due: start + minutes * 60_000 }]
       })
       .sort((a, b) => a.due - b.due)
     if (!queue.length) return
-    const { id, due } = queue[0]
+    const { id, route, due } = queue[0]
     const wait = Math.max(0, due - Date.now())
     timer = window.setTimeout(
       () => {
-        if (Date.now() < due || store.busy) {
+        if (Date.now() < due || store.busy || (route === 'bee' && !beeReady.value)) {
           schedule()
           return
         }
@@ -39,7 +47,8 @@ export function useAutoUpdate() {
     () => [
       store.ready,
       store.busy,
-      store.profiles.map((p) => [p.id, p.updatedAt, p.serverMinutes, p.customMinutes]),
+      beeReady.value,
+      store.profiles.map((p) => [p.id, p.updatedAt, p.serverMinutes, p.customMinutes, p.route]),
     ],
     schedule,
     { immediate: true, deep: true },

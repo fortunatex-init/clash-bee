@@ -1,6 +1,6 @@
 name: Desktop checks
 
-# 与 Desktop release 相同：推送版本标签，或手动运行。平时推送到 master 不再启动六端检查。
+# 标签发布的 macOS ARM64 测试由打包任务执行。手动单独检查时仍覆盖六端。
 on:
   workflow_dispatch:
   push:
@@ -23,6 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, windows-11-arm, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+        exclude: ${{ fromJSON(github.event_name == 'push' && '[{"os":"macos-15"}]' || '[]') }}
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.os == 'windows-11-arm' && 'stable-aarch64-pc-windows-msvc' || 'stable' }}
       # 减小临时 runner 上的编译产物，保留调试断言和测试隔离。
