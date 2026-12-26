@@ -377,21 +377,25 @@ impl Bindings {
 mod tests {
     use super::*;
 
-    /// Windows 分别分配 TCP 和 UDP 端口。TCP 临时端口在 UDP 上可能已占用或被保留。
-    /// 仅在准备测试套接字时更换候选端口，持续失败时保留系统错误。
+    /// Windows 的 TCP 与 UDP 排除范围可能不同。避开默认动态端口段，
+    /// 按进程错开起点，跨段取样，避免连续命中同一段保留端口。
     #[cfg(windows)]
     fn bind_mixed_loopback() -> std::io::Result<(TcpListener, UdpSocket)> {
         use std::io::ErrorKind::{AddrInUse, PermissionDenied};
 
-        let mut retries = 15;
+        let mut port = 16384 + (std::process::id() % 256) as u16;
         loop {
-            let tcp = TcpListener::bind("127.0.0.1:0")?;
-            match UdpSocket::bind(tcp.local_addr()?) {
-                Ok(udp) => return Ok((tcp, udp)),
-                Err(err) if retries > 0 && matches!(err.kind(), AddrInUse | PermissionDenied) => {
-                    retries -= 1;
+            let addr = (Ipv4Addr::LOCALHOST, port);
+            // 两种协议都绑定成功才交给断言，失败时先释放已取得的 TCP 监听器。
+            let pair =
+                TcpListener::bind(addr).and_then(|tcp| UdpSocket::bind(addr).map(|udp| (tcp, udp)));
+            match pair {
+                Err(ref err)
+                    if port < 49152 - 256 && matches!(err.kind(), AddrInUse | PermissionDenied) =>
+                {
+                    port += 256;
                 }
-                Err(err) => return Err(err),
+                _ => return pair,
             }
         }
     }
